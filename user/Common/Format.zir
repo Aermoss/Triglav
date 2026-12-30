@@ -14,21 +14,19 @@
  * limitations under the License.
  */
 
-#[include "std/str" : *]
-
-fn Hexadecimal(value: u32, digits: usize) -> String {
+pub fn Hexadecimal(value: u32, digits: usize) -> String {
     let text = String::FromInteger(value, 16);
     if text.Length() < digits { "0" * (digits - text.Length()) + text } else { text }
 }
 
-fn Address(value: u32) -> String {
+pub fn Address(value: u32) -> String {
     "0x" + Hexadecimal(value, 8)
 }
 
-fn Range(name: *i8, start: u32, end: u32) -> String {
+pub fn Range(name: &str, start: u32, end: u32) -> String {
     name.ToString() + Address(start) + " - " + Address(end)
 }
 
-fn PadRight(text: &String, width: usize) -> String {
+pub fn PadRight(text: &String, width: usize) -> String {
     text + " " * (if text.Length() < width { width - text.Length() } else { 1 })
 }

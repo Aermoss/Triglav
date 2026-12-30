@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::file::File;
+use std::io::WriteLine;
+use Common::System::ErrorMessage;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() < 2 {
         WriteLine("Usage: write <file> <text>");
         return 1;
@@ -32,8 +34,8 @@ fn Main(args: &mut Vector<String>) -> i32 {
         text += args[i];
     }
 
-    if let Result<(), IOError>::Err(error) = File::WriteText(args[1], text + "\n") {
-        WriteLine(ErrorMessage(error));
+    if let Err(error) = File::WriteText(&args[1], text + "\n") {
+        WriteLine(ErrorMessage(&error));
         return 1;
     }
 

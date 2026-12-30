@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir", "Common/Format.zir" : *]
+use std::io::WriteLine;
+use Common::Format::Address;
+use Common::System::FILE_OK;
 
 const SYSTEM_DEBUG_PEEK: u32 = 32;
 
@@ -22,14 +24,16 @@ fn DebugPeek(address: u32) -> Option<u32> {
     let mut value: u32 = 0;
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_DEBUG_PEEK), a0(address), a1(&mut value as *mut u32) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_DEBUG_PEEK), a0(address), a1(&mut value as *mut u32) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
-    if result == FILE_OK { Option<u32>::Some(value) } else { Option<u32>::None }
+    if result == FILE_OK { Some(value) } else { None }
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 2 {
         WriteLine("Usage: peek <address>");
         return 1;
@@ -39,19 +43,19 @@ fn Main(args: &mut Vector<String>) -> i32 {
     let parsed = if text.StartsWith("0x") { text.SubString(2).ToUnsignedInteger(16) } else { text.ToUnsignedInteger(10) };
 
     let address = match parsed {
-        Option<u32>::Some(address) => address,
-        Option<u32>::None => {
+        Some(address) => address,
+        None => {
             WriteLine("Usage: peek <address>");
             return 1;
         }
     };
 
     match DebugPeek(address) {
-        Option<u32>::Some(value) => {
+        Some(value) => {
             WriteLine(Address(address) + ": " + Address(value));
             0
         },
-        Option<u32>::None => {
+        None => {
             WriteLine("The address must be a multiple of 4.");
             1
         }

@@ -1,0 +1,295 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::mem::free;
+use Common::Draw::*;
+use Common::GUI::{App, MakeMenu, TITLE_HEIGHT};
+use Common::Input::{KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP};
+use Common::Widgets::{BLACK, KEY_ENTER, WHITE};
+
+const SNAKE_COLUMNS: i32 = 26;
+const SNAKE_ROWS: i32 = 18;
+const SNAKE_CELL: i32 = 16;
+const SNAKE_HEADER: i32 = 30;
+pub const SNAKE_WIDTH: i32 = SNAKE_COLUMNS * SNAKE_CELL + 2;
+pub const SNAKE_HEIGHT: i32 = SNAKE_ROWS * SNAKE_CELL + SNAKE_HEADER + TITLE_HEIGHT + 1;
+const SNAKE_START_MS: u32 = 170;
+const SNAKE_FASTEST_MS: u32 = 70;
+const SNAKE_READY: u32 = 0;
+const SNAKE_PLAYING: u32 = 1;
+const SNAKE_PAUSED: u32 = 2;
+const SNAKE_OVER: u32 = 3;
+const SNAKE_NEW_GAME: u32 = 1;
+const SNAKE_PAUSE: u32 = 2;
+
+pub class SnakeApp: App {
+    body = Vector<i32>(),
+    turns = Vector<i32>(),
+    direction = 1,
+    food = 0,
+    score: u32 = 0,
+    best: u32 = 0,
+    state: u32 = SNAKE_READY,
+    last: u32 = 0,
+    seed: u32 = 0x2545F491;
+
+    SnakeApp(&mut this): App("Snake", 0) {
+        let mut game = MakeMenu("Game");
+        game.Add("New Game", "N", SNAKE_NEW_GAME);
+        game.Add("Pause", "Space", SNAKE_PAUSE);
+        this.menus.PushBack(game);
+        this.Reset();
+    }
+
+    fn Random(&mut this) -> u32 {
+        this.seed ^= this.seed << 13;
+        this.seed ^= this.seed >> 17;
+        this.seed ^= this.seed << 5;
+        this.seed
+    }
+
+    fn Reset(&mut this) {
+        this.body.Clear();
+        let start = (SNAKE_ROWS / 2) * SNAKE_COLUMNS + 6;
+
+        for i in 0..4 {
+            this.body.PushBack(start - i);
+        }
+
+        this.turns.Clear();
+        this.direction = 1;
+        this.score = 0;
+        this.state = SNAKE_READY;
+        this.PlaceFood();
+        this.Invalidate();
+    }
+
+    fn Occupied(&this, cell: i32) -> bool {
+        for i in 0..this.body.Length() {
+            if this.body[i] == cell {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn PlaceFood(&mut this) {
+        let free = SNAKE_COLUMNS * SNAKE_ROWS - this.body.Length() as i32;
+
+        if free <= 0 {
+            this.food = -1;
+            return;
+        }
+
+        let mut skip = (this.Random() % free as u32) as i32;
+
+        for cell in 0..(SNAKE_COLUMNS * SNAKE_ROWS) {
+            if !this.Occupied(cell) {
+                if skip == 0 {
+                    this.food = cell;
+                    return;
+                }
+
+                skip -= 1;
+            }
+        }
+    }
+
+    fn Interval(&this) -> u32 {
+        let faster = this.score * 4;
+        if faster >= SNAKE_START_MS - SNAKE_FASTEST_MS { SNAKE_FASTEST_MS } else { SNAKE_START_MS - faster }
+    }
+
+    fn Steer(&mut this, direction: i32) {
+        let previous = if this.turns.Empty() { this.direction } else { this.turns[this.turns.Length() - 1] };
+
+        if this.state == SNAKE_OVER {
+            return;
+        }
+
+        if this.state != SNAKE_PLAYING {
+            this.state = SNAKE_PLAYING;
+            this.last = this.GetDesktop().Now();
+            this.seed ^= this.last | 1;
+            this.Invalidate();
+        }
+
+        if direction != -previous && direction != previous && this.turns.Length() < 3 {
+            this.turns.PushBack(direction);
+        }
+    }
+
+    fn Step(&mut this) {
+        if !this.turns.Empty() {
+            this.direction = this.turns[0];
+            let mut rest = Vector<i32>();
+
+            for i in 1..this.turns.Length() {
+                rest.PushBack(this.turns[i]);
+            }
+
+            this.turns.Swap(&mut rest);
+        }
+
+        let head = this.body[0];
+        let (row, column) = (head / SNAKE_COLUMNS, head % SNAKE_COLUMNS);
+        let wrong = (this.direction == 1 && column == SNAKE_COLUMNS - 1) || (this.direction == -1 && column == 0) ||
+            (this.direction == SNAKE_COLUMNS && row == SNAKE_ROWS - 1) || (this.direction == -SNAKE_COLUMNS && row == 0);
+        let next = head + this.direction;
+        let eating = next == this.food;
+        let tail = this.body[this.body.Length() - 1];
+
+        if wrong || (this.Occupied(next) && !(next == tail && !eating)) {
+            this.state = SNAKE_OVER;
+
+            if this.score > this.best {
+                this.best = this.score;
+            }
+
+            return;
+        }
+
+        let mut moved = Vector<i32>();
+        moved.PushBack(next);
+        let keep = if eating { this.body.Length() } else { this.body.Length() - 1 };
+
+        for i in 0..keep {
+            moved.PushBack(this.body[i]);
+        }
+
+        this.body.Swap(&mut moved);
+
+        if eating {
+            this.score += 1;
+            this.PlaceFood();
+
+            if this.food < 0 {
+                this.state = SNAKE_OVER;
+                this.best = Max(this.best as i32, this.score as i32) as u32;
+            }
+        }
+    }
+
+    pub override fn Tick(&mut this, now: u32) {
+        if this.state != SNAKE_PLAYING || !this.active {
+            if this.state == SNAKE_PLAYING && !this.active {
+                this.state = SNAKE_PAUSED;
+                this.Invalidate();
+            }
+
+            return;
+        }
+
+        if now - this.last >= this.Interval() {
+            this.last = now;
+            this.Step();
+            this.Invalidate();
+        }
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        if key == KEY_UP || key == 'w' as u32 || key == 'W' as u32 {
+            this.Steer(-SNAKE_COLUMNS);
+        } else if key == KEY_DOWN || key == 's' as u32 || key == 'S' as u32 {
+            this.Steer(SNAKE_COLUMNS);
+        } else if key == KEY_LEFT || key == 'a' as u32 || key == 'A' as u32 {
+            this.Steer(-1);
+        } else if key == KEY_RIGHT || key == 'd' as u32 || key == 'D' as u32 {
+            this.Steer(1);
+        } else if key == ' ' as u32 || key == 'p' as u32 || key == 'P' as u32 {
+            this.Command(SNAKE_PAUSE);
+        } else if key == 'n' as u32 || key == 'N' as u32 || (key == KEY_ENTER && this.state == SNAKE_OVER) {
+            this.Command(SNAKE_NEW_GAME);
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if command == SNAKE_NEW_GAME {
+            this.Reset();
+        } else if command == SNAKE_PAUSE {
+            match this.state {
+                SNAKE_PLAYING => { this.state = SNAKE_PAUSED; },
+                SNAKE_PAUSED => {
+                    this.state = SNAKE_PLAYING;
+                    this.last = this.GetDesktop().Now();
+                },
+                SNAKE_OVER => { this.Reset(); },
+                _ => {}
+            }
+
+            this.Invalidate();
+        }
+    }
+
+    fn CellRect(&this, cell: i32) -> Rect {
+        MakeRect((cell % SNAKE_COLUMNS) * SNAKE_CELL, SNAKE_HEADER + (cell / SNAKE_COLUMNS) * SNAKE_CELL, SNAKE_CELL, SNAKE_CELL)
+    }
+
+    fn Banner(&mut this, surface: &mut Surface, title: &str, detail: &str) {
+        let width = Max(LargeTextWidth(title), TextWidth(detail)) + 40;
+        let x = (surface.width - width) / 2;
+        let y = SNAKE_HEADER + (surface.height - SNAKE_HEADER) / 2 - 30;
+        surface.RoundedTint(x, y, width, 64, 12, BLACK, 20);
+        surface.LargeText(x + (width - LargeTextWidth(title)) / 2, y + 6, title, WHITE);
+        surface.Text(x + (width - TextWidth(detail)) / 2, y + 38, detail, Hex(0xD8E8D8));
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        surface.Fill(0, 0, surface.width, SNAKE_HEADER, Hex(0x1F3A27));
+        let score = "Score " + String::FromInteger(this.score);
+        let best = "Best " + String::FromInteger(this.best);
+        surface.BoldText(10, 8, &score, WHITE);
+        surface.Text(surface.width - 10 - TextWidth(&best), 8, &best, Hex(0xB8D8C0));
+
+        for row in 0..SNAKE_ROWS {
+            for column in 0..SNAKE_COLUMNS {
+                let shade = if (row + column) % 2 == 0 { Hex(0x9BD06A) } else { Hex(0x90C862) };
+                surface.Fill(column * SNAKE_CELL, SNAKE_HEADER + row * SNAKE_CELL, SNAKE_CELL, SNAKE_CELL, shade);
+            }
+        }
+
+        if this.food >= 0 {
+            let food = this.CellRect(this.food);
+            surface.Disc(food.x + 8, food.y + 9, 6, Hex(0xE03A2F));
+            surface.Fill(food.x + 8, food.y + 1, 2, 4, Hex(0x5A3A1A));
+            surface.Disc(food.x + 11, food.y + 3, 2, Hex(0x3A9A3A));
+        }
+
+        let count = this.body.Length();
+
+        for i in 0..count {
+            let index = count - 1 - i;
+            let cell = this.CellRect(this.body[index]);
+            let color = if index == 0 { Hex(0x2E5BD8) } else if index % 2 == 0 { Hex(0x4A78F0) } else { Hex(0x4170E6) };
+            surface.RoundedFill(cell.x + 1, cell.y + 1, SNAKE_CELL - 2, SNAKE_CELL - 2, 5, color);
+        }
+
+        let head = this.CellRect(this.body[0]);
+        let eye_x = head.x + 8 + (if this.direction == 1 { 3 } else if this.direction == -1 { -3 } else { 0 });
+        let eye_y = head.y + 8 + (if this.direction == SNAKE_COLUMNS { 3 } else if this.direction == -SNAKE_COLUMNS { -3 } else { 0 });
+        let vertical = this.direction == SNAKE_COLUMNS || this.direction == -SNAKE_COLUMNS;
+        surface.Fill(eye_x - (if vertical { 4 } else { 1 }), eye_y - (if vertical { 1 } else { 4 }), 3, 3, WHITE);
+        surface.Fill(eye_x + (if vertical { 2 } else { -1 }), eye_y + (if vertical { -1 } else { 2 }), 3, 3, WHITE);
+
+        match this.state {
+            SNAKE_READY => { this.Banner(surface, "Snake", "Press an arrow key to start"); },
+            SNAKE_PAUSED => { this.Banner(surface, "Paused", "Press Space to continue"); },
+            SNAKE_OVER => { this.Banner(surface, if this.food < 0 { "You filled the board" } else { "Game over" }, "Press Enter to play again"); },
+            _ => {}
+        }
+    }
+}

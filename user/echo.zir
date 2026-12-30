@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec" : *]
+use std::io::WriteLine;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     let mut text = String();
 
     for i in 1..args.Length() {
@@ -27,6 +27,6 @@ fn Main(args: &mut Vector<String>) -> i32 {
         text += args[i];
     }
 
-    WriteLine(text);
+    WriteLine(&text);
     0
 }

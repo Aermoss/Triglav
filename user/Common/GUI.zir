@@ -1,0 +1,2955 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::*;
+use std::io::{TriglavConsoleRead, Write, WriteLine};
+use std::path::Path;
+use std::proc::TriglavExecute;
+use std::ptr::SameObject;
+use std::time::Instant;
+use Common::Draw::*;
+use Common::Font::FONT_HEIGHT;
+use Common::Graphics::{GRAPHICS_HEIGHT, GRAPHICS_ONLY, GRAPHICS_WIDTH, Screen};
+use Common::Input::*;
+use Common::UIFont::FACE_CLOCK;
+use Common::Widgets::*;
+use Desk::Shared::{COMMAND_LAUNCH_DOCUMENT, COMMAND_LAUNCH_RUN};
+
+pub const SCREEN_WIDTH: i32 = GRAPHICS_WIDTH as i32;
+pub const SCREEN_HEIGHT: i32 = GRAPHICS_HEIGHT as i32;
+const WALL_DESIGN_WIDTH: i32 = 640;
+const WALL_DESIGN_HEIGHT: i32 = 480;
+pub const MENU_HEIGHT: i32 = 22;
+pub const TITLE_HEIGHT: i32 = 26;
+const WINDOW_RADIUS: i32 = 8;
+const SHADOW_SIZE: i32 = 10;
+const SHADOW_DROP: i32 = 3;
+const SHADOW_REACH: i32 = SHADOW_SIZE + SHADOW_DROP + 1;
+const LIGHT_RADIUS: i32 = 6;
+const LIGHT_LEFT: i32 = 15;
+const LIGHT_SPACING: i32 = 20;
+const RESIZE_GRIP: i32 = 12;
+const MINIMUM_WIDTH: i32 = 220;
+const MINIMUM_HEIGHT: i32 = 140;
+const DOCK_ICON: i32 = 36;
+const DOCK_CELL: i32 = 46;
+const DOCK_HEIGHT: i32 = 50;
+const DOCK_BOTTOM: i32 = 4;
+const DOCK_PADDING: i32 = 7;
+const DAMAGE_LIMIT: usize = 24;
+const DOUBLE_CLICK_MS: u32 = 450;
+const DOUBLE_CLICK_DISTANCE: i32 = 4;
+const MENU_ITEM_HEIGHT: i32 = 22;
+const MENU_SEPARATOR_HEIGHT: i32 = 9;
+const MENU_MINIMUM_WIDTH: i32 = 150;
+const CURSOR_WIDTH: i32 = 12;
+const CURSOR_HEIGHT: i32 = 19;
+const IDLE_MS: u32 = 8;
+const DRAG_NONE: u32 = 0;
+const DRAG_MOVE: u32 = 1;
+const DRAG_RESIZE: u32 = 2;
+const DRAG_APP: u32 = 3;
+const DRAG_FILE: u32 = 4;
+const DRAG_ICON: u32 = 5;
+const DRAG_START: i32 = 8;
+const SNAP_EDGE: i32 = 4;
+const SWITCHER_MS: u32 = 1600;
+const SWITCHER_ROW: i32 = 26;
+const ICON_TRASH: u32 = 9;
+const ICON_CELL_WIDTH: i32 = 84;
+const ICON_CELL_HEIGHT: i32 = 70;
+const SYSTEM_MOVE_PATH: u32 = 23;
+const NO_LIGHT: i32 = -1;
+const LIGHT_CLOSE: i32 = 0;
+const LIGHT_MINIMIZE: i32 = 1;
+const LIGHT_ZOOM: i32 = 2;
+pub const COMMAND_LAUNCH: u32 = 0xE000;
+const COMMAND_SYSTEM: u32 = 0xF000;
+pub const COMMAND_QUIT: u32 = 0xF001;
+const COMMAND_CLOSE_WINDOW: u32 = 0xF002;
+const COMMAND_MINIMIZE: u32 = 0xF003;
+const COMMAND_ZOOM: u32 = 0xF004;
+pub const COMMAND_SHOW_RATE: u32 = 0xF005;
+const COMMAND_ICON_OPEN: u32 = 0xF006;
+const COMMAND_ICON_TRASH: u32 = 0xF007;
+const COMMAND_EMPTY_TRASH: u32 = 0xF008;
+const COMMAND_DO_EMPTY_TRASH: u32 = 0xF009;
+pub const COMMAND_LOCK: u32 = 0xF00A;
+const LOCK_LIMIT: usize = 32;
+const LOCK_CLOCK_TOP: i32 = 120;
+const LOCK_AVATAR_TOP: i32 = 300;
+const LOCK_FIELD_TOP: i32 = 384;
+const LOCK_FIELD_WIDTH: i32 = 220;
+pub const COMMAND_LAUNCH_SEARCH: u32 = COMMAND_LAUNCH + 0x20;
+pub const COMMAND_LAUNCH_PATH: u32 = COMMAND_LAUNCH + 0x21;
+pub const COMMAND_LAUNCH_SETTINGS: u32 = COMMAND_LAUNCH + 0x22;
+pub const COMMAND_LAUNCH_VIEWER: u32 = COMMAND_LAUNCH + 0x23;
+pub const COMMAND_LAUNCH_CALCULATOR: u32 = COMMAND_LAUNCH + 0x24;
+pub const COMMAND_LAUNCH_COMMAND: u32 = COMMAND_LAUNCH + 0x25;
+pub const SYSTEM_HEAP_STATISTICS: u32 = 31;
+const MEMORY_RESERVE: u32 = 192 * 1024;
+const COMMAND_DIALOG_OK: u32 = 0xF100;
+const COMMAND_DIALOG_CANCEL: u32 = 0xF101;
+const CONTROL_Q: u32 = 0x11;
+const CONTROL_W: u32 = 0x17;
+const CONTROL_P: u32 = 0x10;
+const CONTROL_T: u32 = 0x14;
+const CONTROL_L: u32 = 0x0C;
+pub const ICON_FILES: u32 = 1;
+pub const ICON_EDITOR: u32 = 2;
+pub const ICON_TERMINAL: u32 = 3;
+pub const ICON_ACTIVITY: u32 = 4;
+pub const ICON_ABOUT: u32 = 5;
+pub const ICON_PAINT: u32 = 6;
+pub const ICON_GAMES: u32 = 7;
+pub const ICON_SETTINGS: u32 = 8;
+pub const WALLPAPER_STYLES: u32 = 5;
+static gear_x: [i8; 8] = [0, 9, 13, 9, 0, -9, -13, -9];
+static gear_y: [i8; 8] = [-13, -9, 0, 9, 13, 9, 0, -9];
+static wallpaper_colors: [u32; 15] = [
+    0x2B2F7A, 0x9A3F98, 0xF29A62,
+    0x0B2545, 0x13678A, 0x45C4B0,
+    0x14301F, 0x2E6B3F, 0xA7C957,
+    0x1C1C22, 0x45464E, 0x9A9CA6,
+    0x0B1026, 0x1F7A6E, 0xB45BD6
+];
+
+static wave_table: [i8; 64] = [
+    0, 12, 24, 36, 47, 57, 67, 75, 82, 88, 92, 95, 97, 97, 95, 92, 88, 82, 75, 67, 57, 47, 36, 24, 12, 0, -12, -24, -36, -47, -57, -67,
+    -75, -82, -88, -92, -95, -97, -97, -95, -92, -88, -82, -75, -67, -57, -47, -36, -24, -12, 0, 12, 24, 36, 47, 57, 67, 75, 82, 88, 92, 95, 97, 97
+];
+
+fn Wave(position: i32) -> i32 {
+    let index = position >> 4;
+    let fraction = position & 15;
+    let a = wave_table[(index & 63) as usize] as i32;
+    let b = wave_table[((index + 1) & 63) as usize] as i32;
+    a + (b - a) * fraction / 16
+}
+
+pub fn WallpaperColor(style: u32, part: u32) -> u32 {
+    wallpaper_colors[((style % WALLPAPER_STYLES) * 3 + part) as usize]
+}
+
+fn BuildWallpaper(surface: &mut Surface, style: u32) {
+    let (wall_top, wall_middle, wall_bottom) = (WallpaperColor(style, 0), WallpaperColor(style, 1), WallpaperColor(style, 2));
+    let span = SCREEN_WIDTH * 3 + SCREEN_HEIGHT * 4;
+    let mut first_waves = Vector<i32>();
+    let mut second_waves = Vector<i32>();
+    let mut colors = Vector<u32>();
+
+    for x in 0..SCREEN_WIDTH {
+        let design = x * WALL_DESIGN_WIDTH / SCREEN_WIDTH;
+        first_waves.PushBack((250 + Wave(design * 16 / 10 + 128) * 40 / 97 - design / 8) * SCREEN_HEIGHT / WALL_DESIGN_HEIGHT);
+        second_waves.PushBack((330 + Wave(design * 16 / 7 + 640) * 30 / 97 - design / 12) * SCREEN_HEIGHT / WALL_DESIGN_HEIGHT);
+    }
+
+    for t in 0..256 {
+        let (from, to, part) = if t < 128 { (wall_top, wall_middle, t * 2) } else { (wall_middle, wall_bottom, (t - 128) * 2) };
+        let red = Channel(from >> 16, to >> 16, part, 255) as u32;
+        let green = Channel(from >> 8, to >> 8, part, 255) as u32;
+        let blue = Channel(from, to, part, 255) as u32;
+        colors.PushBack((red << 16) | (green << 8) | blue);
+    }
+
+    let step = 3 * 256 * 256 / span;
+    let first_data = first_waves.Data();
+    let second_data = second_waves.Data();
+    let color_data = colors.Data();
+
+    for y in 0..SCREEN_HEIGHT {
+        let mut pixel = surface.At(0, y);
+        let row = (y & 3) << 2;
+        let mut position = y * 4 * 256 * 256 / span;
+
+        for x in 0..SCREEN_WIDTH {
+            let mut t = position >> 8;
+
+            if unsafe { y > first_data[x as usize] } {
+                t += 18;
+            }
+
+            if unsafe { y > second_data[x as usize] } {
+                t += 18;
+            }
+
+            let color = unsafe { color_data[(if t > 255 { 255 } else { t }) as usize] };
+            let threshold = bayer[(row | (x & 3)) as usize] as u32;
+            let mut r = ((color >> 16) + (threshold >> 1)) >> 3;
+            let mut g = (((color >> 8) & 255) + (threshold >> 2)) >> 2;
+            let mut b = ((color & 255) + (threshold >> 1)) >> 3;
+
+            if r > 31 { r = 31; }
+            if g > 63 { g = 63; }
+            if b > 31 { b = 31; }
+
+            unsafe { pixel[0] = ((r << 11) | (g << 5) | b) as u16; }
+            pixel += 1;
+            position += step;
+        }
+    }
+}
+
+fn LargestFreeBlock() -> u32 {
+    let mut statistics: [u32; 3] = undefined;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_HEAP_STATISTICS), a0(&mut statistics[0] as *mut u32) -> {
+            ecall
+        } : memory;
+    }
+
+    statistics[2]
+}
+
+pub fn Affordable(width: i32, height: i32) -> bool {
+    LargestFreeBlock() >= (Max(width - 2, 1) * Max(height - TITLE_HEIGHT - 1, 1) * 2) as u32 + MEMORY_RESERVE
+}
+
+fn ShadowAmount(distance: i32, strength: i32) -> i32 {
+    let reach = 2 * SHADOW_SIZE;
+
+    if distance >= reach {
+        return 0;
+    }
+
+    let rest = reach - Max(distance, 0);
+    strength * rest * rest / (reach * reach)
+}
+
+fn DrawAppIcon(surface: &mut Surface, kind: u32, x: i32, y: i32) {
+    let size = DOCK_ICON;
+
+    match kind {
+        ICON_FILES => {
+            surface.RoundedGradient(x, y, size, size, 9, 0x73C8FF, 0x1C76E0);
+            surface.RoundedFill(x + 7, y + 10, 10, 5, 2, Hex(0xD8EEFF));
+            surface.RoundedFill(x + 7, y + 13, 22, 15, 3, WHITE);
+            surface.Fill(x + 8, y + 17, 20, 1, Hex(0xBFE0FF));
+        },
+        ICON_EDITOR => {
+            surface.RoundedGradient(x, y, size, size, 9, 0xFFFDF4, 0xEFE6CF);
+            surface.Fill(x + 7, y + 6, 1, 24, Hex(0xF08A80));
+
+            for i in 0..5 {
+                surface.Fill(x + 10, y + 9 + i * 5, 19, 1, Hex(0x9DC3E6));
+            }
+
+            surface.Line(x + 18, y + 27, x + 29, y + 16, Hex(0xF5A623));
+            surface.Line(x + 19, y + 27, x + 30, y + 16, Hex(0xF5A623));
+            unsafe { surface.Line(x + 18, y + 28, x + 19, y + 27, TEXT); }
+        },
+        ICON_SETTINGS => {
+            surface.RoundedGradient(x, y, size, size, 9, 0xB8BCC4, 0x7C808A);
+            surface.Disc(x + size / 2, y + size / 2, 12, Hex(0x50545C));
+
+            for i in 0..8 {
+                let (dx, dy) = (gear_x[i as usize] as i32, gear_y[i as usize] as i32);
+                surface.Fill(x + size / 2 + dx - 2, y + size / 2 + dy - 2, 5, 5, Hex(0x50545C));
+            }
+
+            surface.Disc(x + size / 2, y + size / 2, 5, Hex(0xD8DCE2));
+        },
+        ICON_TERMINAL => {
+            surface.RoundedGradient(x, y, size, size, 9, 0x3A3A3E, 0x161618);
+            surface.Fill(x + 3, y + 5, size - 6, 1, Hex(0x48484C));
+            surface.BoldText(x + 7, y + 11, ">_", TERMINAL_GREEN);
+        },
+        ICON_ACTIVITY => {
+            surface.RoundedGradient(x, y, size, size, 9, 0x2C2C30, 0x0E0E10);
+            let points = [28, 22, 25, 12, 18, 8, 20, 6];
+            let mut previous_x = x + 4;
+            let mut previous_y = y + points[0];
+
+            for i in 1..8 {
+                let next_x = x + 4 + i * 4;
+                let next_y = y + points[i as usize];
+                surface.Line(previous_x, previous_y, next_x, next_y, METER);
+                surface.Line(previous_x, previous_y + 1, next_x, next_y + 1, METER);
+                (previous_x, previous_y) = (next_x, next_y);
+            }
+        },
+        ICON_ABOUT => {
+            surface.RoundedGradient(x, y, size, size, 9, 0xD9DCE3, 0x8E939E);
+            surface.Disc(x + 18, y + 18, 11, WHITE);
+            surface.Disc(x + 18, y + 18, 9, Hex(0xFF8A3D));
+            surface.Disc(x + 18, y + 18, 5, Hex(0xFFD04D));
+        },
+        ICON_PAINT => {
+            surface.RoundedGradient(x, y, size, size, 9, 0xFFFFFF, 0xE4E4E8);
+            surface.Disc(x + 11, y + 12, 4, Hex(0xFF3B30));
+            surface.Disc(x + 22, y + 10, 4, Hex(0xFFCC00));
+            surface.Disc(x + 27, y + 20, 4, Hex(0x34C759));
+            surface.Disc(x + 12, y + 24, 4, Hex(0x007AFF));
+            surface.Disc(x + 21, y + 27, 4, Hex(0xAF52DE));
+        },
+        _ => {
+            surface.RoundedGradient(x, y, size, size, 9, 0xFF6B6B, 0xC2185B);
+            surface.RoundedFill(x + 6, y + 12, 24, 13, 6, WHITE);
+            unsafe {
+                surface.Fill(x + 11, y + 15, 2, 7, TEXT);
+                surface.Fill(x + 8, y + 17, 8, 2, TEXT);
+                surface.Disc(x + 24, y + 16, 1, TEXT);
+                surface.Disc(x + 27, y + 20, 1, TEXT);
+            }
+        }
+    }
+}
+
+fn DrawLogo(surface: &mut Surface, x: i32, y: i32, color: u32) {
+    surface.Disc(x + 6, y + 8, 4, color);
+    surface.Fill(x + 6, y + 1, 1, 2, color);
+    surface.Fill(x + 6, y + 14, 1, 2, color);
+    surface.Fill(x - 1, y + 8, 2, 1, color);
+    surface.Fill(x + 12, y + 8, 2, 1, color);
+    surface.Pixel(x + 1, y + 3, color);
+    surface.Pixel(x + 11, y + 3, color);
+    surface.Pixel(x + 1, y + 13, color);
+    surface.Pixel(x + 11, y + 13, color);
+}
+
+class MenuItem {
+    pub label = String(),
+    pub shortcut = String(),
+    pub command: u32 = 0,
+    pub separator = false,
+    pub enabled = true
+}
+
+pub class Menu {
+    pub title = String(),
+    pub items = Vector<MenuItem>();
+
+    pub fn Add(&mut this, label: &str, shortcut: &str, command: u32) {
+        let mut item = MenuItem();
+        item.label = label.ToString();
+        item.shortcut = shortcut.ToString();
+        item.command = command;
+        this.items.PushBack(item);
+    }
+
+    pub fn Separator(&mut this) {
+        let mut item = MenuItem();
+        item.separator = true;
+        this.items.PushBack(item);
+    }
+}
+
+fn CopyMenu(menu: &Menu) -> Menu {
+    let mut copy = MakeMenu("");
+
+    for i in 0..menu.items.Length() {
+        copy.items.PushBack(menu.items[i].Copy());
+    }
+
+    copy
+}
+
+fn MenuSize(menu: &Menu) -> (i32, i32) {
+    let mut width = MENU_MINIMUM_WIDTH;
+    let mut height = 8;
+
+    for i in 0..menu.items.Length() {
+        let item = &menu.items[i];
+
+        if item.separator {
+            height += MENU_SEPARATOR_HEIGHT;
+        } else {
+            width = Max(width, TextWidth(&item.label) + TextWidth(&item.shortcut) + 52);
+            height += MENU_ITEM_HEIGHT;
+        }
+    }
+
+    (width, height)
+}
+
+fn ItemIn(menu: &Menu, area: &Rect, x: i32, y: i32) -> i32 {
+    if !area.Contains(x, y) {
+        return -1;
+    }
+
+    let mut top = area.y + 4;
+
+    for i in 0..menu.items.Length() {
+        let height = if menu.items[i].separator { MENU_SEPARATOR_HEIGHT } else { MENU_ITEM_HEIGHT };
+
+        if y >= top && y < top + height {
+            return if menu.items[i].separator || !menu.items[i].enabled { -1 } else { i as i32 };
+        }
+
+        top += height;
+    }
+
+    -1
+}
+
+fn NextItem(menu: &Menu, current: i32, down: bool) -> i32 {
+    let count = menu.items.Length() as i32;
+
+    if count == 0 {
+        return -1;
+    }
+
+    let step = if down { 1 } else { count - 1 };
+    let mut next = if current < 0 { if down { -1 } else { 0 } } else { current };
+
+    for _ in 0..count {
+        next = (next + step + count) % count;
+
+        if !menu.items[next as usize].separator && menu.items[next as usize].enabled {
+            break;
+        }
+    }
+
+    next
+}
+
+fn LastPart(path: &String) -> String {
+    let mut start: usize = 0;
+
+    for i in 0..path.Length() {
+        if path[i] == b'/' {
+            start = i + 1;
+        }
+    }
+
+    path.SubString(start)
+}
+
+fn FolderOf(path: &String) -> String {
+    let mut end: usize = 0;
+
+    for i in 0..path.Length() {
+        if path[i] == b'/' {
+            end = i;
+        }
+    }
+
+    if end == 0 { "/".ToString() } else { path.SubString(0, end) }
+}
+
+fn MoveItem(source: &String, target: &String) -> bool {
+    let mut result: u32 = 0;
+    unsafe {
+        volatile asm : a7(SYSTEM_MOVE_PATH), a0(source.Data()), a1(target.Data()) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+    result == 0
+}
+
+fn IconKind(folder: bool, name: &String) -> u32 {
+    let lower = name.ToLower();
+
+    if folder {
+        ICON_FOLDER
+    } else if lower.EndsWith(".txt") || lower.EndsWith(".zir") || lower.EndsWith(".md") || lower.EndsWith(".s") || lower.EndsWith(".log") || lower.EndsWith(".toml") {
+        ICON_TEXT
+    } else if !name.Contains('.') {
+        ICON_PROGRAM
+    } else {
+        ICON_FILE
+    }
+}
+
+fn DeleteTree(path: &String) {
+    match ListFolder(path) {
+        Ok(entries) => {
+            for i in 0..entries.Length() {
+                let child = Path(path).Join(&entries[i].name).ToString();
+
+                if entries[i].kind == EntryKind::Folder {
+                    DeleteTree(&child);
+                    RemoveFolder(&child);
+                } else {
+                    RemoveFile(&child);
+                }
+            }
+        },
+        Err(_error) => {}
+    }
+}
+
+fn DrawLargeIcon(surface: &mut Surface, kind: u32, x: i32, y: i32, full: bool) {
+    match kind {
+        ICON_FOLDER => {
+            surface.RoundedFill(x + 2, y + 6, 15, 7, 2, FOLDER_TAB);
+            surface.RoundedFill(x + 1, y + 9, 34, 25, 4, FOLDER_DARK);
+            surface.RoundedFill(x + 1, y + 13, 34, 21, 4, FOLDER);
+        },
+        ICON_PROGRAM => { DrawAppIcon(surface, ICON_TERMINAL, x, y); },
+        ICON_TRASH => {
+            surface.RoundedFill(x + 5, y + 5, 26, 4, 2, Hex(0x8E929A));
+            surface.Fill(x + 14, y + 2, 8, 3, Hex(0x8E929A));
+            surface.RoundedFill(x + 8, y + 10, 20, 24, 4, Hex(0xC4C8CF));
+
+            for i in 0..3 {
+                surface.Fill(x + 12 + i * 5, y + 14, 2, 16, Hex(0x9EA2AA));
+            }
+
+            if full {
+                surface.RoundedFill(x + 10, y, 14, 9, 2, PAGE);
+                surface.Frame(x + 10, y, 14, 9, PAGE_EDGE);
+            }
+        },
+        _ => {
+            surface.RoundedBox(x + 6, y + 1, 24, 33, 3, PAGE, PAGE_EDGE);
+            surface.Fill(x + 22, y + 2, 7, 7, PAGE_LINE);
+
+            if kind == ICON_TEXT {
+                for i in 0..5 {
+                    surface.Fill(x + 10, y + 12 + i * 4, if i == 4 { 10 } else { 16 }, 1, PAGE_LINE);
+                }
+            }
+        }
+    }
+}
+
+pub fn MakeMenu(title: &str) -> Menu {
+    let mut menu = Menu();
+    menu.title = title.ToString();
+    menu
+}
+
+pub fn Create<T>(args...) -> &mut T {
+    Unique<T>(args...).Leak()
+}
+
+fn IsWindow(window: Option<&mut Window>, other: &Window) -> bool {
+    if let Some(window) = window { SameObject(window, other) } else { false }
+}
+
+pub class App: Listener {
+    pub desktop: Option<&mut Desktop> = None,
+    pub window: Option<&mut Window> = None,
+    pub name: String,
+    pub icon: u32,
+    pub widgets = Vector<&mut Widget>(),
+    pub menus = Vector<Menu>(),
+    pub background: u32 = unsafe { WINDOW_FACE },
+    pub reply = String(),
+    pub active = false,
+    pub raw_keys = false,
+    pub focus = -1,
+    pub capture = -1;
+
+    App(&mut this, name: &str, icon: u32): Listener() {
+        this.name = name.ToString();
+        this.icon = icon;
+    }
+
+    pub fn GetDesktop(&this) -> &mut Desktop {
+        this.desktop.Unwrap()
+    }
+
+    pub fn Add(&mut this, widget: &mut Widget) {
+        widget.listener = Some(this);
+        this.widgets.PushBack(widget);
+    }
+
+    pub fn Invalidate(&mut this) {
+        if let Some(window) = this.window { window.dirty = true; }
+    }
+
+    pub fn Width(&this) -> i32 {
+        if let Some(window) = this.window { window.content.width } else { 0 }
+    }
+
+    pub fn Height(&this) -> i32 {
+        if let Some(window) = this.window { window.content.height } else { 0 }
+    }
+
+    pub fn FocusWidget(&mut this, widget: &Widget) {
+        for i in 0..this.widgets.Length() {
+            if SameObject(this.widgets[i], widget) {
+                this.SetFocus(i as i32);
+            }
+        }
+    }
+
+    fn SetFocus(&mut this, index: i32) {
+        if this.focus >= 0 && (this.focus as usize) < this.widgets.Length() {
+            this.widgets[this.focus as usize].focused = false;
+        }
+
+        this.focus = index;
+
+        if index >= 0 {
+            this.widgets[index as usize].focused = true;
+        }
+    }
+
+    fn FocusNext(&mut this) {
+        let count = this.widgets.Length() as i32;
+
+        for step in 1..(count + 1) {
+            let index = (this.focus + step + count) % count;
+            let widget = this.widgets[index as usize];
+
+            if widget.focusable && widget.visible && widget.enabled {
+                this.SetFocus(index);
+                return;
+            }
+        }
+    }
+
+    pub fn WidgetAt(&this, x: i32, y: i32) -> i32 {
+        let mut index = this.widgets.Length() as i32;
+
+        while index > 0 {
+            index -= 1;
+            let widget = this.widgets[index as usize];
+
+            if widget.visible && widget.bounds.Contains(x, y) {
+                return index;
+            }
+        }
+
+        -1
+    }
+
+    pub virtual fn Layout(&mut this, width: i32, height: i32) {}
+
+    pub fn PaintWidgets(&mut this, surface: &mut Surface) {
+        let hidden = if !this.active && this.focus >= 0 { this.focus } else { -1 };
+
+        if hidden >= 0 {
+            this.widgets[hidden as usize].focused = false;
+        }
+
+        for i in 0..this.widgets.Length() {
+            let widget = this.widgets[i];
+
+            if widget.visible {
+                widget.Paint(surface);
+            }
+        }
+
+        if hidden >= 0 {
+            this.widgets[hidden as usize].focused = true;
+        }
+    }
+
+    pub fn DefaultKey(&mut this, key: u32) {
+        if this.focus >= 0 && this.widgets[this.focus as usize].Key(key) {
+            return;
+        }
+
+        if key == KEY_TAB {
+            this.FocusNext();
+        }
+    }
+
+    pub fn Close(&mut this) {
+        if let Some(window) = this.window { window.closing = true; }
+    }
+
+    pub virtual fn Paint(&mut this, surface: &mut Surface) {
+        surface.Fill(0, 0, surface.width, surface.height, this.background);
+        this.PaintWidgets(surface);
+    }
+
+    pub virtual fn MouseDown(&mut this, x: i32, y: i32, clicks: u32, button: u32) {
+        let index = this.WidgetAt(x, y);
+        this.capture = index;
+
+        if index >= 0 {
+            let widget = this.widgets[index as usize];
+
+            if widget.focusable && widget.enabled {
+                this.SetFocus(index);
+            }
+
+            widget.MouseDown(x, y, clicks);
+        }
+    }
+
+    pub virtual fn MouseDrag(&mut this, x: i32, y: i32) {
+        if this.capture >= 0 {
+            this.widgets[this.capture as usize].MouseDrag(x, y);
+        }
+    }
+
+    pub virtual fn MouseUp(&mut this, x: i32, y: i32) {
+        if this.capture >= 0 {
+            let widget = this.widgets[this.capture as usize];
+            this.capture = -1;
+            widget.MouseUp(x, y);
+        }
+    }
+
+    pub virtual fn Wheel(&mut this, x: i32, y: i32, amount: i32) {
+        let index = this.WidgetAt(x, y);
+
+        if index >= 0 {
+            this.widgets[index as usize].Wheel(amount);
+        }
+    }
+
+    pub virtual fn Key(&mut this, key: u32) {
+        this.DefaultKey(key);
+    }
+
+    pub virtual fn Tick(&mut this, now: u32) {}
+
+    pub virtual fn Closing(&mut this) -> bool {
+        true
+    }
+
+    pub virtual fn Unsaved(&mut this) -> bool {
+        false
+    }
+
+    pub virtual fn Resized(&mut this) {}
+
+    pub virtual fn ContextMenu(&mut this, x: i32, y: i32) -> Menu {
+        MakeMenu("")
+    }
+
+    pub virtual fn DragPath(&mut this, x: i32, y: i32) -> String {
+        String()
+    }
+
+    pub virtual fn Drop(&mut this, path: &String) -> bool {
+        false
+    }
+
+    pub virtual fn Reload(&mut this) {}
+
+    virtual ~App(&mut this) {
+        for widget in this.widgets { unsafe { Unique<Widget>::FromRaw(widget); } }
+    }
+}
+
+class Window {
+    pub frame: Rect,
+    pub saved = Rect(),
+    pub title: String,
+    pub app: &mut App,
+    pub content = Surface(),
+    pub visible = true,
+    pub minimized = false,
+    pub zoomed = false,
+    pub modal = false,
+    pub resizable = true,
+    pub dirty = true,
+    pub closing = false;
+
+    Window(&mut this, app: &mut App, title: &String, frame: Rect) {
+        (this.app, this.title, this.frame) = (app, title.Copy(), frame);
+    }
+
+    ~Window(&mut this) {
+        unsafe { Unique<App>::FromRaw(this.app); }
+    }
+
+    pub fn ContentRect(&this) -> Rect {
+        MakeRect(this.frame.x + 1, this.frame.y + TITLE_HEIGHT, this.frame.width - 2, this.frame.height - TITLE_HEIGHT - 1)
+    }
+
+    pub fn ShadowRect(&this) -> Rect {
+        MakeRect(this.frame.x - SHADOW_SIZE, this.frame.y - SHADOW_SIZE + SHADOW_DROP, this.frame.width + 2 * SHADOW_SIZE, this.frame.height + 2 * SHADOW_SIZE)
+            .Union(&this.frame)
+    }
+
+    pub fn Shown(&this) -> bool {
+        this.visible && !this.minimized
+    }
+
+    pub fn LightAt(&this, x: i32, y: i32) -> i32 {
+        let center_y = this.frame.y + TITLE_HEIGHT / 2;
+
+        if y < center_y - LIGHT_RADIUS - 2 || y > center_y + LIGHT_RADIUS + 2 {
+            return NO_LIGHT;
+        }
+
+        for i in 0..3 {
+            let center_x = this.frame.x + LIGHT_LEFT + i * LIGHT_SPACING;
+
+            if x >= center_x - LIGHT_RADIUS - 2 && x <= center_x + LIGHT_RADIUS + 2 {
+                return if this.modal && i > 0 { NO_LIGHT } else { i };
+            }
+        }
+
+        NO_LIGHT
+    }
+
+    pub fn InGrip(&this, x: i32, y: i32) -> bool {
+        this.resizable && x >= this.frame.Right() - RESIZE_GRIP && y >= this.frame.Bottom() - RESIZE_GRIP && this.frame.Contains(x, y)
+    }
+}
+
+class DockItem {
+    pub name = String(),
+    pub icon: u32 = 0,
+    pub command: u32 = 0
+}
+
+fn Subtract(area: &Rect, cut: &Rect, pieces: &mut Vector<Rect>) {
+    if !area.Overlaps(cut) {
+        pieces.PushBack(MakeRect(area.x, area.y, area.width, area.height));
+        return;
+    }
+
+    let top = Max(area.y, cut.y);
+    let bottom = Min(area.Bottom(), cut.Bottom());
+
+    if cut.y > area.y {
+        pieces.PushBack(MakeRect(area.x, area.y, area.width, cut.y - area.y));
+    }
+
+    if cut.Bottom() < area.Bottom() {
+        pieces.PushBack(MakeRect(area.x, cut.Bottom(), area.width, area.Bottom() - cut.Bottom()));
+    }
+
+    if cut.x > area.x {
+        pieces.PushBack(MakeRect(area.x, top, cut.x - area.x, bottom - top));
+    }
+
+    if cut.Right() < area.Right() {
+        pieces.PushBack(MakeRect(cut.Right(), top, area.Right() - cut.Right(), bottom - top));
+    }
+}
+
+class DamageList {
+    pub rects = Vector<Rect>();
+
+    pub fn Add(&mut this, rect: &Rect) {
+        let mut area = rect.Intersect(MakeRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT));
+
+        if area.Empty() {
+            return;
+        }
+
+        let mut merged = true;
+
+        while merged {
+            merged = false;
+            let mut i: usize = 0;
+
+            while i < this.rects.Length() {
+                if this.rects[i].Grown(4).Overlaps(&area) {
+                    area = area.Union(&this.rects[i]);
+                    this.rects.RemoveAt(i);
+                    merged = true;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
+        this.rects.PushBack(area);
+
+        if this.rects.Length() > DAMAGE_LIMIT {
+            let mut all = Rect();
+
+            for i in 0..this.rects.Length() {
+                all = all.Union(&this.rects[i]);
+            }
+
+            this.rects.Clear();
+            this.rects.PushBack(all);
+        }
+    }
+
+    pub fn Empty(&this) -> bool {
+        this.rects.Empty()
+    }
+}
+
+class DesktopIcon {
+    pub name = String(),
+    pub path = String(),
+    pub kind: u32 = 0,
+    pub frame = Rect()
+}
+
+pub class Desktop {
+    pub screen = Screen(),
+    pub surface = Surface(),
+    back = Surface(),
+    warning = false,
+    pub wallpaper = Surface(),
+    pub windows = Vector<&mut Window>(),
+    pub dock = Vector<DockItem>(),
+    pub system_menu: Menu,
+    pub launcher: Option<&mut Listener> = None,
+    pub clipboard = String(),
+    pub clipboard_cut = false,
+    pub text_clipboard = String(),
+    pub show_rate = false,
+    rate_frames: u32 = 0,
+    rate_start: u32 = 0,
+    rate: u32 = 0,
+    pub document = String(),
+    pub arguments = String(),
+    pub running = true,
+    pub start: Instant,
+    pub input = Input(),
+    event = InputEvent(),
+    damage = DamageList(),
+    previous = DamageList(),
+    cursor = Vector<u8>(),
+    mouse_x: i32 = SCREEN_WIDTH / 2,
+    mouse_y: i32 = SCREEN_HEIGHT / 2,
+    cursor_x = -100,
+    cursor_y = -100,
+    drag: u32 = DRAG_NONE,
+    drag_window: Option<&mut Window> = None,
+    drag_x = 0,
+    drag_y = 0,
+    last_click: u32 = 0,
+    click_x = 0,
+    click_y = 0,
+    clicks: u32 = 0,
+    menu_open = -1,
+    menu_hover = -1,
+    menu_rects = Vector<Rect>(),
+    menu_app: Option<&mut App> = None,
+    light_window: Option<&mut Window> = None,
+    dock_hover = -1,
+    minute: u32 = 0xFFFFFFFF,
+    opened = false,
+    popup: Menu,
+    popup_area = Rect(),
+    popup_hover = -1,
+    popup_open = false,
+    popup_app: Option<&mut App> = None,
+    pub desktop_menu: Menu,
+    pub icons = Vector<DesktopIcon>(),
+    trash_full = false,
+    icon_selected = -1,
+    icon_target = -1,
+    press_x = 0,
+    press_y = 0,
+    drag_asked = false,
+    drag_path = String(),
+    drag_kind: u32 = 0,
+    drag_rect = Rect(),
+    snap = Rect(),
+    switcher_until: u32 = 0,
+    pub wallpaper_style: u32 = 0,
+    pub accelerated = false,
+    pub locked = false,
+    pub password = String(),
+    lock_entry = String(),
+    lock_failed = false,
+    shadow_tables = Vector<Vector<u8>>();
+
+    Desktop(&mut this) {
+        this.start = Instant::Now();
+        this.wallpaper.Allocate(SCREEN_WIDTH, SCREEN_HEIGHT);
+        BuildWallpaper(&mut this.wallpaper, 0);
+        this.system_menu = MakeMenu("");
+        this.popup = MakeMenu("");
+        this.desktop_menu = MakeMenu("");
+        this.BuildCursor();
+        this.LoadIcons();
+    }
+
+    pub fn LoadIcons(&mut this) {
+        this.icons.Clear();
+        CreateFolder("/Desktop".ToString());
+        CreateFolder("/Trash".ToString());
+        let column_x = SCREEN_WIDTH - ICON_CELL_WIDTH - 6;
+        let bottom = SCREEN_HEIGHT - DOCK_HEIGHT - DOCK_BOTTOM - ICON_CELL_HEIGHT - 8;
+        let (mut x, mut y) = (column_x, MENU_HEIGHT + 10);
+
+        match ListFolder("/Desktop".ToString()) {
+            Ok(entries) => {
+                for i in 0..entries.Length() {
+                    let mut icon = DesktopIcon();
+                    icon.name = entries[i].name.Copy();
+                    icon.path = Path("/Desktop").Join(&entries[i].name).ToString();
+                    icon.kind = IconKind(entries[i].kind == EntryKind::Folder, &entries[i].name);
+                    icon.frame = MakeRect(x, y, ICON_CELL_WIDTH, ICON_CELL_HEIGHT);
+                    this.icons.PushBack(icon);
+                    y += ICON_CELL_HEIGHT;
+
+                    if y > bottom - ICON_CELL_HEIGHT {
+                        (x, y) = (x - ICON_CELL_WIDTH, MENU_HEIGHT + 10);
+                    }
+                }
+            },
+            Err(_error) => {}
+        }
+
+        this.trash_full = false;
+
+        match ListFolder("/Trash".ToString()) {
+            Ok(entries) => {
+                this.trash_full = !entries.Empty();
+            },
+            Err(_error) => {}
+        }
+
+        let mut trash = DesktopIcon();
+        trash.name = "Trash".ToString();
+        trash.path = "/Trash".ToString();
+        trash.kind = ICON_TRASH;
+        trash.frame = MakeRect(column_x, bottom, ICON_CELL_WIDTH, ICON_CELL_HEIGHT);
+        this.icons.PushBack(trash);
+        this.icon_selected = -1;
+    }
+
+    pub fn SetWallpaper(&mut this, style: u32) {
+        this.wallpaper_style = style % WALLPAPER_STYLES;
+        BuildWallpaper(&mut this.wallpaper, this.wallpaper_style);
+        this.RepaintAll();
+    }
+
+    pub fn Restyle(&mut this) {
+        for i in 0..this.windows.Length() {
+            unsafe { this.windows[i].app.background = WINDOW_FACE; }
+            this.windows[i].dirty = true;
+        }
+
+        this.RepaintAll();
+    }
+
+    pub fn ReloadAll(&mut this) {
+        this.LoadIcons();
+
+        for i in 0..this.windows.Length() {
+            this.windows[i].app.Reload();
+        }
+
+        this.RepaintAll();
+    }
+
+    fn IconAt(&this, x: i32, y: i32) -> i32 {
+        for i in 0..this.icons.Length() {
+            if this.icons[i].frame.Contains(x, y) {
+                return i as i32;
+            }
+        }
+
+        -1
+    }
+
+    fn SelectIcon(&mut this, index: i32) {
+        if index == this.icon_selected {
+            return;
+        }
+
+        if this.icon_selected >= 0 && (this.icon_selected as usize) < this.icons.Length() {
+            this.damage.Add(&this.icons[this.icon_selected as usize].frame);
+        }
+
+        this.icon_selected = index;
+
+        if index >= 0 {
+            this.damage.Add(&this.icons[index as usize].frame);
+        }
+    }
+
+    fn DrawIcons(&mut this, rect: &Rect) {
+        for i in 0..this.icons.Length() {
+            let icon = &this.icons[i];
+
+            if !icon.frame.Overlaps(rect) {
+                continue;
+            }
+
+            let frame = icon.frame;
+            let selected = this.icon_selected == i as i32;
+
+            if selected {
+                this.surface.RoundedTint(frame.x + 22, frame.y + 1, 40, 40, 6, BLACK, 8);
+            }
+
+            DrawLargeIcon(&mut this.surface, icon.kind, frame.x + (ICON_CELL_WIDTH - 36) / 2, frame.y + 4, this.trash_full);
+            let mut label = icon.name.Copy();
+
+            while TextWidth(&label) > ICON_CELL_WIDTH - 6 && label.Length() > 3 {
+                label = label.SubString(0, label.FloorBoundary(label.Length() - 4)) + "..";
+            }
+
+            let width = TextWidth(&label);
+            let left = frame.x + (ICON_CELL_WIDTH - width) / 2;
+
+            if selected {
+                unsafe { this.surface.RoundedFill(left - 4, frame.y + 44, width + 8, 18, 5, ACCENT); }
+            } else {
+                this.surface.Text(left + 1, frame.y + 46, &label, BLACK);
+            }
+
+            this.surface.Text(left, frame.y + 45, &label, WHITE);
+        }
+    }
+
+    fn IconMenu(&this, index: i32) -> Menu {
+        let mut menu = MakeMenu("");
+        menu.Add("Open", "", COMMAND_ICON_OPEN);
+
+        if this.icons[index as usize].kind == ICON_TRASH {
+            menu.Separator();
+            menu.Add("Empty Trash", "", COMMAND_EMPTY_TRASH);
+        } else {
+            menu.Add("Move to Trash", "", COMMAND_ICON_TRASH);
+        }
+
+        menu
+    }
+
+    fn OpenIcon(&mut this, index: i32) {
+        if index < 0 || index as usize >= this.icons.Length() {
+            return;
+        }
+
+        let kind = this.icons[index as usize].kind;
+        this.document = this.icons[index as usize].path.Copy();
+        let image = this.document.ToLower().EndsWith(".bmp");
+        this.Dispatch(if kind == ICON_FOLDER || kind == ICON_TRASH { COMMAND_LAUNCH_PATH } else if kind == ICON_PROGRAM { COMMAND_LAUNCH_RUN } else if image { COMMAND_LAUNCH_VIEWER } else { COMMAND_LAUNCH_DOCUMENT }, None);
+    }
+
+    pub fn MoveInto(&mut this, path: &String, folder: &String) -> bool {
+        if path.Empty() || FolderOf(path) == folder || folder.StartsWith(path) {
+            return false;
+        }
+
+        let name = LastPart(path);
+        let mut target = Path(folder).Join(&name).ToString();
+        let mut number: u32 = 2;
+
+        while PathExists(&target) {
+            target = Path(folder).Join(name + " " + String::FromInteger(number)).ToString();
+            number += 1;
+        }
+
+        MoveItem(path, &target)
+    }
+
+    pub fn Lock(&mut this) {
+        this.ClosePopup();
+        this.CloseMenu();
+        this.locked = true;
+        this.lock_entry = String();
+        this.lock_failed = false;
+        this.RepaintAll();
+    }
+
+    fn Unlock(&mut this) {
+        if !this.password.Empty() && this.lock_entry != this.password {
+            this.lock_failed = true;
+            this.lock_entry = String();
+            this.damage.Add(this.LockArea());
+            return;
+        }
+
+        this.locked = false;
+        this.lock_entry = String();
+        this.RepaintAll();
+    }
+
+    fn LockArea(&this) -> Rect {
+        MakeRect(SCREEN_WIDTH / 2 - 160, LOCK_FIELD_TOP - 8, 320, 76)
+    }
+
+    fn LockKey(&mut this, key: u32) {
+        if key == KEY_ENTER || key == KEY_NEWLINE {
+            this.Unlock();
+            return;
+        }
+
+        if key == KEY_BACKSPACE || key == KEY_ERASE {
+            if !this.lock_entry.Empty() {
+                this.lock_entry = this.lock_entry.SubString(0, this.lock_entry.Length() - 1);
+            }
+        } else if key == KEY_ESCAPE {
+            this.lock_entry = String();
+        } else if key >= 0x20 && key < 0x7F && this.lock_entry.Length() < LOCK_LIMIT {
+            this.lock_entry += key as u8 as char;
+        }
+
+        this.lock_failed = false;
+        this.damage.Add(this.LockArea());
+    }
+
+    fn DrawLock(&mut this) {
+        let clip = this.surface.clip;
+        let center = SCREEN_WIDTH / 2;
+        this.surface.Blit(&this.wallpaper, clip.x, clip.y, clip.width, clip.height, clip.x, clip.y);
+        this.surface.Tint(clip.x, clip.y, clip.width, clip.height, BLACK, 14);
+        let minutes = this.Now() / 60000;
+        let clock = String::FromInteger(minutes / 60) + ":" + (if minutes % 60 < 10 { "0" } else { "" }) + String::FromInteger(minutes % 60);
+        this.surface.FaceText(FACE_CLOCK, center - FaceWidth(FACE_CLOCK, &clock, 0x7FFFFFFF) / 2, LOCK_CLOCK_TOP, &clock, 0x7FFFFFFF, WHITE);
+        this.surface.Text(center - TextWidth("since startup") / 2, LOCK_CLOCK_TOP + 78, "since startup", Hex(0xDCDCE6));
+        unsafe { this.surface.Disc(center, LOCK_AVATAR_TOP, 34, Mix(ACCENT, WHITE, 6)); }
+        this.surface.Disc(center, LOCK_AVATAR_TOP, 10, WHITE);
+
+        for i in 0..8 {
+            let reach = if i % 2 == 0 { 19 } else { 13 };
+            let dx = if i == 0 || i == 1 || i == 7 { reach } else if i == 3 || i == 4 || i == 5 { -reach } else { 0 };
+            let dy = if i == 1 || i == 2 || i == 3 { reach } else if i == 5 || i == 6 || i == 7 { -reach } else { 0 };
+            this.surface.Disc(center + dx, LOCK_AVATAR_TOP + dy, 2, WHITE);
+        }
+        this.surface.BoldText(center - BoldTextWidth("Svarog") / 2, LOCK_AVATAR_TOP + 44, "Svarog", WHITE);
+
+        if this.password.Empty() {
+            this.surface.Text(center - TextWidth("Click or press Enter to unlock") / 2, LOCK_FIELD_TOP + 7, "Click or press Enter to unlock", Hex(0xDCDCE6));
+            return;
+        }
+
+        let left = center - LOCK_FIELD_WIDTH / 2;
+        this.surface.RoundedTint(left, LOCK_FIELD_TOP, LOCK_FIELD_WIDTH, 30, 15, WHITE, 10);
+
+        if this.lock_entry.Empty() {
+            this.surface.Text(left + 16, LOCK_FIELD_TOP + 7, "Password", Hex(0xC8C8D2));
+        } else {
+            for i in 0..(this.lock_entry.Length() as i32) {
+                this.surface.Disc(left + 18 + i * 12, LOCK_FIELD_TOP + 15, 4, WHITE);
+            }
+        }
+
+        let message = if this.lock_failed { "Wrong password" } else { "Press Enter to unlock" };
+        this.surface.Text(center - TextWidth(message) / 2, LOCK_FIELD_TOP + 42, message, if this.lock_failed { Hex(0xFFB4AA) } else { Hex(0xDCDCE6) });
+    }
+
+    pub fn MoveToTrash(&mut this, path: &String) {
+        if this.MoveInto(path, "/Trash".ToString()) {
+            this.ReloadAll();
+        }
+    }
+
+    pub fn OpenPopup(&mut this, menu: &Menu, x: i32, y: i32, app: Option<&mut App>) {
+        this.ClosePopup();
+        this.CloseMenu();
+
+        if menu.items.Empty() {
+            return;
+        }
+
+        this.popup = CopyMenu(menu);
+        let (width, height) = MenuSize(&this.popup);
+        this.popup_area = MakeRect(Clamp(x, 2, SCREEN_WIDTH - width - 2), Clamp(y, MENU_HEIGHT, SCREEN_HEIGHT - height - 2), width, height);
+        (this.popup_open, this.popup_hover, this.popup_app) = (true, -1, app);
+        this.damage.Add(this.popup_area.Grown(SHADOW_REACH));
+    }
+
+    pub fn ClosePopup(&mut this) {
+        if !this.popup_open {
+            return;
+        }
+
+        this.damage.Add(this.popup_area.Grown(SHADOW_REACH));
+        this.popup_open = false;
+    }
+
+    fn ChoosePopupItem(&mut this, index: i32) {
+        let app = this.popup_app;
+        let command = if index >= 0 && (index as usize) < this.popup.items.Length() { this.popup.items[index as usize].command } else { 0 };
+        this.ClosePopup();
+
+        if command != 0 {
+            this.Dispatch(command, app);
+        }
+    }
+
+    fn ContextPress(&mut this, x: i32, y: i32) {
+        if y < MENU_HEIGHT || this.DockRect().Contains(x, y) || this.Modal().IsSome() {
+            return;
+        }
+
+        let Some(window) = this.WindowAt(x, y) else {
+            let index = this.IconAt(x, y);
+            this.SelectIcon(index);
+
+            if index >= 0 {
+                this.icon_target = index;
+                let menu = this.IconMenu(index);
+                this.OpenPopup(&menu, x, y, None);
+            } else {
+                let menu = CopyMenu(&this.desktop_menu);
+                this.OpenPopup(&menu, x, y, None);
+            }
+
+            return;
+        };
+
+        if !IsWindow(this.Focused(), window) {
+            this.Raise(window);
+        }
+
+        if y < window.frame.y + TITLE_HEIGHT {
+            let menu = this.AppMenu();
+            this.OpenPopup(&menu, x, y, None);
+            return;
+        }
+
+        let content = window.ContentRect();
+        let (inside_x, inside_y) = (x - content.x, y - content.y);
+        window.app.MouseDown(inside_x, inside_y, 1, MOUSE_RIGHT);
+        window.app.MouseUp(inside_x, inside_y);
+        window.dirty = true;
+        let menu = window.app.ContextMenu(inside_x, inside_y);
+        this.OpenPopup(&menu, x, y, Some(window.app));
+    }
+
+    pub fn BeginDrag(&mut this, path: &String, kind: u32) {
+        this.drag = DRAG_FILE;
+        this.drag_window = None;
+        this.drag_path = path.Copy();
+        this.drag_kind = kind;
+        this.drag_rect = MakeRect(this.mouse_x + 8, this.mouse_y + 8, 36, 36);
+        this.damage.Add(&this.drag_rect);
+    }
+
+    fn FinishDrag(&mut this, x: i32, y: i32) {
+        let path = this.drag_path.Copy();
+        this.damage.Add(&this.drag_rect);
+        this.drag = DRAG_NONE;
+        if let Some(window) = this.WindowAt(x, y) {
+            if window.app.Drop(&path) {
+                this.ReloadAll();
+            }
+
+            return;
+        }
+
+        let index = this.IconAt(x, y);
+
+        if index >= 0 && this.icons[index as usize].kind == ICON_TRASH {
+            this.MoveToTrash(&path);
+        } else if index >= 0 && this.icons[index as usize].kind == ICON_FOLDER {
+            let folder = this.icons[index as usize].path.Copy();
+
+            if this.MoveInto(&path, &folder) {
+                this.ReloadAll();
+            }
+        } else if this.MoveInto(&path, "/Desktop".ToString()) {
+            this.ReloadAll();
+        }
+    }
+
+    fn WorkArea(&this) -> Rect {
+        MakeRect(0, MENU_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT - MENU_HEIGHT - DOCK_HEIGHT - DOCK_BOTTOM - 2)
+    }
+
+    fn SnapTarget(&this, window: &Window, x: i32, y: i32) -> Rect {
+        let area = this.WorkArea();
+
+        if !window.resizable {
+            Rect()
+        } else if x <= SNAP_EDGE {
+            MakeRect(0, area.y, SCREEN_WIDTH / 2, area.height)
+        } else if x >= SCREEN_WIDTH - 1 - SNAP_EDGE {
+            MakeRect(SCREEN_WIDTH / 2, area.y, SCREEN_WIDTH - SCREEN_WIDTH / 2, area.height)
+        } else if y <= MENU_HEIGHT {
+            area
+        } else {
+            Rect()
+        }
+    }
+
+    fn ApplySnap(&mut this, window: &mut Window) {
+        let target = this.snap;
+        this.damage.Add(target.Grown(2));
+        this.snap = Rect();
+
+        if target.Empty() || !Affordable(target.width, target.height) {
+            return;
+        }
+
+        this.DamageWindow(window);
+
+        if !window.zoomed {
+            window.saved = window.frame;
+        }
+
+        window.frame.x = target.x;
+        window.frame.y = target.y;
+        window.zoomed = true;
+        this.Resize(window, target.width, target.height);
+        this.DamageWindow(window);
+    }
+
+    fn SwitcherCount(&this) -> i32 {
+        let mut count = 0;
+
+        for i in 0..this.windows.Length() {
+            if !this.windows[i].modal {
+                count += 1;
+            }
+        }
+
+        Min(count, 12)
+    }
+
+    fn SwitcherRect(&this) -> Rect {
+        let mut width = 240;
+
+        for i in 0..this.windows.Length() {
+            width = Max(width, TextWidth(&this.windows[i].title) + 64);
+        }
+
+        width = Min(width, SCREEN_WIDTH - 40);
+        let height = 20 + this.SwitcherCount() * SWITCHER_ROW;
+        MakeRect((SCREEN_WIDTH - width) / 2, (SCREEN_HEIGHT - height) / 2, width, height)
+    }
+
+    fn SwitchWindow(&mut this) {
+        let Some(chosen) = this.windows.Iter().Find(|window| !window.modal) else { return; };
+        this.Raise(*chosen);
+        this.switcher_until = this.Now() + SWITCHER_MS;
+        this.damage.Add(this.SwitcherRect().Grown(SHADOW_REACH));
+    }
+
+    fn DrawSwitcher(&mut this) {
+        let area = this.SwitcherRect();
+        this.DrawShadow(&area, 12, 8);
+        this.surface.RoundedFill(area.x, area.y, area.width, area.height, 12, Hex(0x2E2E33));
+        let mut top = area.y + 10;
+        let mut shown = 0;
+        let mut i = this.windows.Length();
+
+        while i > 0 && shown < 12 {
+            i -= 1;
+            let window = this.windows[i];
+
+            if window.modal {
+                continue;
+            }
+
+            if shown == 0 {
+                unsafe { this.surface.RoundedFill(area.x + 8, top, area.width - 16, SWITCHER_ROW - 2, 6, ACCENT); }
+            }
+
+            DrawSmallIcon(&mut this.surface, if window.minimized { ICON_DISK } else { ICON_FOLDER }, area.x + 16, top + 4);
+            this.surface.Text(area.x + 40, top + 4, &window.title, WHITE);
+            top += SWITCHER_ROW;
+            shown += 1;
+        }
+    }
+
+    fn BuildCursor(&mut this) {
+        let rows = [
+            "B...........", "BB..........", "BWB.........", "BWWB........", "BWWWB.......", "BWWWWB......", "BWWWWWB.....", "BWWWWWWB....",
+            "BWWWWWWWB...", "BWWWWWWWWB..", "BWWWWWWWWWB.", "BWWWWWWBBBBB", "BWWWBWWB....", "BWWBBWWB....", "BWB..BWWB...", "BB...BWWB...",
+            "B.....BWWB..", "......BWWB..", ".......BB..."
+        ];
+
+        for i in 0..19 {
+            for pixel in rows[i as usize].AsBytes() { this.cursor.PushBack(pixel); }
+        }
+    }
+
+    pub fn Open(&mut this) -> bool {
+        if !this.screen.Open(GRAPHICS_ONLY) {
+            return false;
+        }
+
+        this.back.Attach(this.screen.pixels, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+        let scene = this.screen.Scene();
+        this.accelerated = false;
+
+        if scene != null {
+            this.surface.Release();
+            this.surface.Attach(scene, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+            this.accelerated = this.screen.CanCopy();
+        } else if this.surface.pixels == null {
+            this.surface.Allocate(SCREEN_WIDTH, SCREEN_HEIGHT);
+        }
+
+        SetRawConsole(true);
+        this.input.escape_with_mouse = true;
+        this.input.EnableMouse();
+        this.input.QueryTerminal(SCREEN_WIDTH, SCREEN_HEIGHT);
+        this.RepaintAll();
+        this.opened = true;
+        true
+    }
+
+    pub fn Close(&mut this) {
+        if this.opened {
+            this.input.DisableMouse();
+            this.screen.Close();
+            Write("\x1B[0m\x1B[2J\x1B[H");
+            this.opened = false;
+        }
+    }
+
+    pub fn RepaintAll(&mut this) {
+        this.damage.Add(MakeRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT));
+        this.previous.Add(MakeRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT));
+    }
+
+    pub fn Damage(&mut this, rect: &Rect) {
+        this.damage.Add(rect);
+    }
+
+    pub fn Now(&this) -> u32 {
+        this.start.ElapsedMilliseconds()
+    }
+
+    pub fn AddDock(&mut this, name: &str, icon: u32, command: u32) {
+        let mut item = DockItem();
+        item.name = name.ToString();
+        item.icon = icon;
+        item.command = command;
+        this.dock.PushBack(item);
+    }
+
+    fn DockRect(&this) -> Rect {
+        let width = this.dock.Length() as i32 * DOCK_CELL + 2 * DOCK_PADDING - (DOCK_CELL - DOCK_ICON);
+        MakeRect((SCREEN_WIDTH - width) / 2, SCREEN_HEIGHT - DOCK_BOTTOM - DOCK_HEIGHT, width, DOCK_HEIGHT)
+    }
+
+    fn DockIconX(&this, index: i32) -> i32 {
+        this.DockRect().x + DOCK_PADDING + index * DOCK_CELL
+    }
+
+    fn TooltipRect(&this, index: i32) -> Rect {
+        let width = TextWidth(&this.dock[index as usize].name) + 16;
+        let center = this.DockIconX(index) + DOCK_ICON / 2;
+        MakeRect(Clamp(center - width / 2, 2, SCREEN_WIDTH - width - 2), this.DockRect().y - 28, width, 22)
+    }
+
+    pub fn Focused(&this) -> Option<&mut Window> {
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+
+            if this.windows[i].Shown() {
+                return Some(this.windows[i]);
+            }
+        }
+
+        None
+    }
+
+    fn Modal(&this) -> Option<&mut Window> {
+        for i in 0..this.windows.Length() {
+            if this.windows[i].modal && this.windows[i].Shown() {
+                return Some(this.windows[i]);
+            }
+        }
+
+        None
+    }
+
+    fn WindowAt(&this, x: i32, y: i32) -> Option<&mut Window> {
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+            let window = this.windows[i];
+
+            if window.Shown() && window.frame.Contains(x, y) {
+                return Some(window);
+            }
+        }
+
+        None
+    }
+
+    fn ActiveApp(&this) -> Option<&mut App> {
+        Some(this.Focused()?.app)
+    }
+
+    fn DamageWindow(&mut this, window: &mut Window) {
+        this.damage.Add(window.ShadowRect());
+    }
+
+    fn DamageMenuBar(&mut this) {
+        this.damage.Add(MakeRect(0, 0, SCREEN_WIDTH, MENU_HEIGHT));
+    }
+
+    pub fn Show(&mut this, app: &mut App, title: &String, x: i32, y: i32, width: i32, height: i32) -> Option<&mut Window> {
+        if !Affordable(width, height) {
+            unsafe { Unique<App>::FromRaw(app); }
+
+            if !this.warning {
+                this.warning = true;
+                this.Notify(None, "Svarog", "There is not enough memory to open another window.");
+                this.warning = false;
+            }
+
+            return None;
+        }
+
+        let window = Create<Window>(app, title, MakeRect(x, Max(y, MENU_HEIGHT), width, height));
+        window.content.Allocate(width - 2, height - TITLE_HEIGHT - 1);
+        (app.window, app.desktop) = (Some(window), Some(this));
+        app.Layout(window.content.width, window.content.height);
+        this.Raise(window);
+        Some(window)
+    }
+
+    pub fn Center(&mut this, app: &mut App, title: &String, width: i32, height: i32) -> Option<&mut Window> {
+        let offset = (this.windows.Length() as i32 % 6) * 20 - 20;
+        let x = (SCREEN_WIDTH - width) / 2 + offset;
+        let y = MENU_HEIGHT + Max((SCREEN_HEIGHT - MENU_HEIGHT - DOCK_HEIGHT - DOCK_BOTTOM - height) / 2, 4) + offset;
+        this.Show(app, title, Max(x, 4), Max(y, MENU_HEIGHT + 4), width, height)
+    }
+
+    pub fn Raise(&mut this, window: &mut Window) {
+        let old = this.Focused();
+        let mut order = Vector<&mut Window>();
+
+        for i in 0..this.windows.Length() {
+            if !SameObject(this.windows[i], window) {
+                order.PushBack(this.windows[i]);
+            }
+        }
+
+        order.PushBack(window);
+        this.windows.Swap(&mut order);
+        window.minimized = false;
+        window.visible = true;
+
+        if let Some(old) = old {
+            if !SameObject(old, window) { this.DamageWindow(old); }
+        }
+
+        this.DamageWindow(window);
+        this.DamageMenuBar();
+        this.CloseMenu();
+    }
+
+    pub fn CloseWindow(&mut this, window: &mut Window) {
+        if !window.app.Closing() {
+            return;
+        }
+
+        this.DamageWindow(window);
+        let mut order = Vector<&mut Window>();
+
+        for i in 0..this.windows.Length() {
+            if !SameObject(this.windows[i], window) {
+                order.PushBack(this.windows[i]);
+            }
+        }
+
+        this.windows.Swap(&mut order);
+
+        if IsWindow(this.drag_window, window) {
+            this.drag = DRAG_NONE;
+            this.drag_window = None;
+        }
+
+        if IsWindow(this.light_window, window) {
+            this.light_window = None;
+        }
+
+        unsafe { Unique<Window>::FromRaw(window); }
+        if let Some(focused) = this.Focused() { this.DamageWindow(focused); }
+
+        this.DamageMenuBar();
+        this.DamageDock();
+    }
+
+    pub fn RequestQuit(&mut this) {
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+            let window = this.windows[i];
+
+            if window.app.Unsaved() {
+                this.Raise(window);
+                window.app.Closing();
+                return;
+            }
+        }
+
+        this.running = false;
+    }
+
+    pub fn CloseApp(&mut this, app: &mut App) {
+        if let Some(window) = app.window { this.CloseWindow(window); }
+    }
+
+    fn Minimize(&mut this, window: &mut Window) {
+        if window.modal {
+            return;
+        }
+
+        window.minimized = true;
+        this.DamageWindow(window);
+        this.DamageMenuBar();
+        if let Some(focused) = this.Focused() { this.DamageWindow(focused); }
+    }
+
+    fn Zoom(&mut this, window: &mut Window) {
+        if !window.resizable {
+            return;
+        }
+
+        this.DamageWindow(window);
+
+        if window.zoomed {
+            window.frame = window.saved;
+        } else if !Affordable(SCREEN_WIDTH, SCREEN_HEIGHT - MENU_HEIGHT - DOCK_HEIGHT - DOCK_BOTTOM - 2) {
+            return;
+        } else {
+            window.saved = window.frame;
+            window.frame = MakeRect(0, MENU_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT - MENU_HEIGHT - DOCK_HEIGHT - DOCK_BOTTOM - 2);
+        }
+
+        window.zoomed = !window.zoomed;
+        this.Resize(window, window.frame.width, window.frame.height);
+        this.DamageWindow(window);
+    }
+
+    fn Resize(&mut this, window: &mut Window, width: i32, height: i32) {
+        window.frame.width = width;
+        window.frame.height = height;
+        window.content.Allocate(width - 2, height - TITLE_HEIGHT - 1);
+        window.app.Layout(window.content.width, window.content.height);
+        window.app.Resized();
+        window.dirty = true;
+    }
+
+    pub fn Restore(&mut this, icon: u32) -> bool {
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+            let window = this.windows[i];
+
+            if window.app.icon == icon && !window.modal {
+                this.Raise(window);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn Running(&this, icon: u32) -> bool {
+        for i in 0..this.windows.Length() {
+            if this.windows[i].app.icon == icon {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    pub fn DamageDock(&mut this) {
+        this.damage.Add(this.DockRect().Grown(2));
+    }
+
+    pub fn Alert(&mut this, owner: Option<&mut App>, title: &str, message: &str, action: &str, command: u32) {
+        let dialog = Create<AlertApp>(owner, message, action, command);
+        let width = Clamp(TextWidth(message) + 84, 300, SCREEN_WIDTH - 20);
+        if let Some(window) = this.Center(dialog, title.ToString(), width, 128) { (window.modal, window.resizable) = (true, false); }
+    }
+
+    pub fn Notify(&mut this, owner: Option<&mut App>, title: &str, message: &str) {
+        this.Alert(owner, title, message, "OK", 0);
+    }
+
+    pub fn Prompt(&mut this, owner: Option<&mut App>, title: &str, message: &str, text: &String, command: u32) {
+        let dialog = Create<PromptApp>(owner, message, text, command);
+        if let Some(window) = this.Center(dialog, title.ToString(), 320, 150) { (window.modal, window.resizable) = (true, false); }
+    }
+
+    pub fn Execute(&mut this, path: &String, command_line: &String) {
+        this.Close();
+        this.surface.Release();
+        this.wallpaper.Release();
+        let mut status = 0i32;
+        let code = unsafe { TriglavExecute(path.Data(), command_line.Data(), &mut status) };
+
+        if code != 0 {
+            WriteLine("Cannot run " + path + ".");
+        }
+
+        WriteLine("");
+        Write("Press any key to return to the desktop.");
+        let mut key: u8 = 0;
+        unsafe { TriglavConsoleRead(&mut key, 1); }
+
+        while InputPending() {
+            unsafe { TriglavConsoleRead(&mut key, 1); }
+        }
+
+        this.wallpaper.Allocate(SCREEN_WIDTH, SCREEN_HEIGHT);
+        BuildWallpaper(&mut this.wallpaper, this.wallpaper_style);
+
+        if !this.Open() {
+            this.running = false;
+        }
+    }
+
+    fn MenuTitles(&mut this) {
+        this.menu_rects.Clear();
+        this.menu_app = this.ActiveApp();
+        this.menu_rects.PushBack(MakeRect(6, 0, 24, MENU_HEIGHT));
+        let mut x = 34;
+
+        if let Some(app) = this.menu_app {
+            let width = BoldTextWidth(&app.name) + 16;
+            this.menu_rects.PushBack(MakeRect(x, 0, width, MENU_HEIGHT));
+            x += width;
+
+            for i in 0..app.menus.Length() {
+                let width = TextWidth(&app.menus[i].title) + 16;
+                this.menu_rects.PushBack(MakeRect(x, 0, width, MENU_HEIGHT));
+                x += width;
+            }
+        }
+    }
+
+    fn AppMenu(&this) -> Menu {
+        let mut menu = MakeMenu("");
+        menu.Add("Close Window", "Ctrl+W", COMMAND_CLOSE_WINDOW);
+        menu.Add("Minimize", "", COMMAND_MINIMIZE);
+        menu.Add("Zoom", "", COMMAND_ZOOM);
+        menu
+    }
+
+    fn OpenMenuItems(&this) -> Menu {
+        if this.menu_open == 1 {
+            return this.AppMenu();
+        }
+
+        let mut copy = MakeMenu("");
+
+        if this.menu_open == 0 {
+            for i in 0..this.system_menu.items.Length() {
+                copy.items.PushBack(this.system_menu.items[i].Copy());
+            }
+        } else if let Some(app) = this.menu_app {
+            let index = (this.menu_open - 2) as usize;
+            if this.menu_open < 2 || index >= app.menus.Length() { return copy; }
+            for item in app.menus[index].items { copy.items.PushBack(item.Copy()); }
+        }
+
+        copy
+    }
+
+    fn MenuBox(&this, menu: &Menu) -> Rect {
+        let (width, height) = MenuSize(menu);
+        let title = &this.menu_rects[this.menu_open as usize];
+        MakeRect(Clamp(title.x, 2, SCREEN_WIDTH - width - 2), MENU_HEIGHT, width, height)
+    }
+
+    fn MenuItemAt(&this, menu: &Menu, x: i32, y: i32) -> i32 {
+        ItemIn(menu, this.MenuBox(menu), x, y)
+    }
+
+    fn OpenMenu(&mut this, index: i32) {
+        this.CloseMenu();
+        this.MenuTitles();
+
+        if index < 0 || index as usize >= this.menu_rects.Length() {
+            return;
+        }
+
+        this.menu_open = index;
+        this.menu_hover = -1;
+        let menu = this.OpenMenuItems();
+        this.damage.Add(this.MenuBox(&menu).Grown(SHADOW_REACH));
+        this.DamageMenuBar();
+    }
+
+    pub fn CloseMenu(&mut this) {
+        if this.menu_open < 0 {
+            return;
+        }
+
+        let menu = this.OpenMenuItems();
+        this.damage.Add(this.MenuBox(&menu).Grown(SHADOW_REACH));
+        this.DamageMenuBar();
+        this.menu_open = -1;
+        this.menu_hover = -1;
+    }
+
+    fn MenuTitleAt(&this, x: i32) -> i32 {
+        for i in 0..this.menu_rects.Length() {
+            if this.menu_rects[i].Contains(x, 1) {
+                return i as i32;
+            }
+        }
+
+        -1
+    }
+
+    pub fn Dispatch(&mut this, command: u32, app: Option<&mut App>) {
+        if command >= COMMAND_LAUNCH && command < COMMAND_SYSTEM {
+            if let Some(launcher) = this.launcher { launcher.Command(command); }
+        } else if command == COMMAND_QUIT {
+            this.RequestQuit();
+        } else if command == COMMAND_LOCK {
+            this.Lock();
+        } else if command == COMMAND_ICON_OPEN {
+            this.OpenIcon(this.icon_target);
+        } else if command == COMMAND_ICON_TRASH {
+            if this.icon_target >= 0 && (this.icon_target as usize) < this.icons.Length() {
+                let path = this.icons[this.icon_target as usize].path.Copy();
+                this.MoveToTrash(&path);
+            }
+        } else if command == COMMAND_EMPTY_TRASH {
+            this.Alert(None, "Empty Trash", "Delete everything in the Trash? This cannot be undone.", "Empty", COMMAND_DO_EMPTY_TRASH);
+        } else if command == COMMAND_DO_EMPTY_TRASH {
+            DeleteTree("/Trash".ToString());
+            this.ReloadAll();
+        } else if command == COMMAND_SHOW_RATE {
+            this.show_rate = !this.show_rate;
+            this.DamageMenuBar();
+        } else if command == COMMAND_CLOSE_WINDOW {
+            if let (None, Some(focused)) = (this.Modal(), this.Focused()) { this.CloseWindow(focused); }
+        } else if command == COMMAND_MINIMIZE {
+            if let Some(focused) = this.Focused() { this.Minimize(focused); }
+        } else if command == COMMAND_ZOOM {
+            if let Some(focused) = this.Focused() { this.Zoom(focused); }
+        } else if let Some(app) = app {
+            app.Invalidate();
+            app.Command(command);
+        }
+    }
+
+    fn ChooseMenuItem(&mut this, index: i32) {
+        let menu = this.OpenMenuItems();
+        let open = this.menu_open;
+        let app = this.menu_app;
+        this.CloseMenu();
+
+        if index >= 0 && (index as usize) < menu.items.Length() {
+            let command = menu.items[index as usize].command;
+            this.Dispatch(command, if open == 0 { None } else { app });
+        }
+    }
+
+    fn CountClicks(&mut this, x: i32, y: i32) -> u32 {
+        let now = this.Now();
+        let near = (x - this.click_x) * (x - this.click_x) + (y - this.click_y) * (y - this.click_y) <= DOUBLE_CLICK_DISTANCE * DOUBLE_CLICK_DISTANCE;
+
+        if near && now - this.last_click <= DOUBLE_CLICK_MS {
+            this.clicks += 1;
+        } else {
+            this.clicks = 1;
+        }
+
+        (this.last_click, this.click_x, this.click_y) = (now, x, y);
+        this.clicks
+    }
+
+    fn Press(&mut this, x: i32, y: i32, button: u32) {
+        let clicks = this.CountClicks(x, y);
+        (this.press_x, this.press_y, this.drag_asked) = (x, y, false);
+
+        if this.popup_open {
+            if this.popup_area.Contains(x, y) {
+                this.ChoosePopupItem(ItemIn(&this.popup, &this.popup_area, x, y));
+            } else {
+                this.ClosePopup();
+            }
+
+            return;
+        }
+
+        if this.menu_open >= 0 {
+            let menu = this.OpenMenuItems();
+
+            if this.MenuBox(&menu).Contains(x, y) {
+                this.ChooseMenuItem(this.MenuItemAt(&menu, x, y));
+                return;
+            }
+
+            let title = if y < MENU_HEIGHT { this.MenuTitleAt(x) } else { -1 };
+            this.CloseMenu();
+
+            if title >= 0 {
+                this.OpenMenu(title);
+            }
+
+            return;
+        }
+
+        if button == MOUSE_RIGHT {
+            this.ContextPress(x, y);
+            return;
+        }
+
+        if y < MENU_HEIGHT {
+            this.MenuTitles();
+            let title = this.MenuTitleAt(x);
+
+            if title >= 0 && this.Modal().IsNone() {
+                this.OpenMenu(title);
+            }
+
+            return;
+        }
+
+        if this.DockRect().Contains(x, y) {
+            let index = (x - this.DockRect().x - DOCK_PADDING) / DOCK_CELL;
+
+            if index >= 0 && (index as usize) < this.dock.Length() && this.Modal().IsNone() {
+                this.Dispatch(this.dock[index as usize].command, None);
+            }
+
+            return;
+        }
+
+        let Some(window) = this.WindowAt(x, y) else {
+            let index = this.IconAt(x, y);
+            this.SelectIcon(index);
+
+            if index >= 0 && this.Modal().IsNone() {
+                if clicks == 2 {
+                    this.OpenIcon(index);
+                } else if this.icons[index as usize].kind != ICON_TRASH {
+                    this.drag = DRAG_ICON;
+                    this.icon_target = index;
+                }
+            }
+
+            return;
+        };
+
+        if let Some(modal) = this.Modal() {
+            if !SameObject(window, modal) {
+                this.Raise(modal);
+                return;
+            }
+        }
+
+        if !IsWindow(this.Focused(), window) {
+            this.Raise(window);
+        }
+
+        let light = window.LightAt(x, y);
+
+        match light {
+            LIGHT_CLOSE => { this.CloseWindow(window); },
+            LIGHT_MINIMIZE => { this.Minimize(window); },
+            LIGHT_ZOOM => { this.Zoom(window); },
+            _ if y < window.frame.y + TITLE_HEIGHT => {
+                if clicks == 2 {
+                    this.Zoom(window);
+                } else {
+                    this.drag = DRAG_MOVE;
+                    this.drag_window = Some(window);
+                    (this.drag_x, this.drag_y) = (x - window.frame.x, y - window.frame.y);
+                }
+            },
+            _ if window.InGrip(x, y) => {
+                this.drag = DRAG_RESIZE;
+                this.drag_window = Some(window);
+                (this.drag_x, this.drag_y) = (window.frame.Right() - x, window.frame.Bottom() - y);
+            },
+            _ => {
+                let content = window.ContentRect();
+                this.drag = DRAG_APP;
+                this.drag_window = Some(window);
+                window.dirty = true;
+                window.app.MouseDown(x - content.x, y - content.y, clicks, button);
+            }
+        }
+    }
+
+    fn Release(&mut this, x: i32, y: i32) {
+        let window = this.drag_window;
+
+        if this.drag == DRAG_FILE {
+            this.FinishDrag(x, y);
+            this.drag_window = None;
+            return;
+        }
+
+        if let Some(window) = window {
+            if this.drag == DRAG_MOVE && !this.snap.Empty() { this.ApplySnap(window); }
+
+            if this.drag == DRAG_APP {
+                let content = window.ContentRect();
+                window.dirty = true;
+                window.app.MouseUp(x - content.x, y - content.y);
+            }
+        }
+
+        this.drag = DRAG_NONE;
+        this.drag_window = None;
+    }
+
+    fn Motion(&mut this, x: i32, y: i32) {
+        let window = this.drag_window;
+        let far = (x - this.press_x) * (x - this.press_x) + (y - this.press_y) * (y - this.press_y) > DRAG_START * DRAG_START;
+
+        if this.popup_open {
+            let hover = ItemIn(&this.popup, &this.popup_area, x, y);
+
+            if hover != this.popup_hover {
+                this.popup_hover = hover;
+                this.damage.Add(&this.popup_area);
+            }
+        }
+
+        if this.drag == DRAG_ICON && far && this.icon_target >= 0 && (this.icon_target as usize) < this.icons.Length() {
+            let path = this.icons[this.icon_target as usize].path.Copy();
+            let kind = this.icons[this.icon_target as usize].kind;
+            this.BeginDrag(&path, kind);
+        } else if let (Some(window), true) = (window, this.drag == DRAG_APP && far && !this.drag_asked) {
+            this.drag_asked = true;
+            let content = window.ContentRect();
+            let path = window.app.DragPath(this.press_x - content.x, this.press_y - content.y);
+
+            if !path.Empty() {
+                window.app.MouseUp(this.press_x - content.x, this.press_y - content.y);
+                window.dirty = true;
+                this.BeginDrag(&path, ICON_FILE);
+            }
+        }
+
+        if this.drag == DRAG_FILE {
+            this.damage.Add(&this.drag_rect);
+            this.drag_rect = MakeRect(x + 8, y + 8, 36, 36);
+            this.damage.Add(&this.drag_rect);
+        }
+
+        if let (Some(window), true) = (window, this.drag == DRAG_MOVE) {
+            let target = this.SnapTarget(window, x, y);
+
+            if target.x != this.snap.x || target.y != this.snap.y || target.width != this.snap.width || target.height != this.snap.height {
+                this.damage.Add(this.snap.Grown(2));
+                this.snap = target;
+                this.damage.Add(this.snap.Grown(2));
+            }
+
+            let width = window.frame.width;
+            let left = Clamp(x - this.drag_x, 40 - width, SCREEN_WIDTH - 40);
+            let top = Clamp(y - this.drag_y, MENU_HEIGHT, SCREEN_HEIGHT - TITLE_HEIGHT);
+
+            if left != window.frame.x || top != window.frame.y {
+                this.DamageWindow(window);
+                window.frame.x = left;
+                window.frame.y = top;
+                window.zoomed = false;
+                this.DamageWindow(window);
+            }
+        } else if let (Some(window), true) = (window, this.drag == DRAG_RESIZE) {
+            let width = Clamp(x + this.drag_x - window.frame.x, MINIMUM_WIDTH, SCREEN_WIDTH - window.frame.x);
+            let height = Clamp(y + this.drag_y - window.frame.y, MINIMUM_HEIGHT, SCREEN_HEIGHT - window.frame.y);
+
+            if (width != window.frame.width || height != window.frame.height) && Affordable(width, height) {
+                this.DamageWindow(window);
+                window.zoomed = false;
+                this.Resize(window, width, height);
+                this.DamageWindow(window);
+            }
+        } else if let (Some(window), true) = (window, this.drag == DRAG_APP) {
+            let content = window.ContentRect();
+            window.dirty = true;
+            window.app.MouseDrag(x - content.x, y - content.y);
+        } else if this.menu_open >= 0 {
+            let menu = this.OpenMenuItems();
+            let hover = this.MenuItemAt(&menu, x, y);
+
+            if hover != this.menu_hover {
+                this.menu_hover = hover;
+                this.damage.Add(this.MenuBox(&menu));
+            }
+
+            if y < MENU_HEIGHT {
+                let title = this.MenuTitleAt(x);
+
+                if title >= 0 && title != this.menu_open {
+                    this.OpenMenu(title);
+                }
+            }
+        }
+
+        let over = match this.Focused() {
+            Some(focused) if this.drag == DRAG_NONE && focused.LightAt(x, y) != NO_LIGHT => Some(focused),
+            _ => None
+        };
+
+        let changed = if let Some(over) = over { !IsWindow(this.light_window, over) } else { this.light_window.IsSome() };
+
+        if changed {
+            if let Some(window) = this.light_window { this.DamageWindow(window); }
+            if let Some(window) = over { this.DamageWindow(window); }
+            this.light_window = over;
+        }
+
+        let dock = this.DockRect();
+        let hover = if this.drag == DRAG_NONE && this.menu_open < 0 && dock.Contains(x, y) { Clamp((x - dock.x - DOCK_PADDING) / DOCK_CELL, 0, this.dock.Length() as i32 - 1) } else { -1 };
+
+        if hover != this.dock_hover {
+            if this.dock_hover >= 0 {
+                this.damage.Add(this.TooltipRect(this.dock_hover));
+            }
+
+            if hover >= 0 {
+                this.damage.Add(this.TooltipRect(hover));
+            }
+
+            this.dock_hover = hover;
+        }
+    }
+
+    fn HandleKey(&mut this, key: u32) {
+        if this.locked {
+            this.LockKey(key);
+            return;
+        }
+
+        if this.popup_open {
+            match key {
+                KEY_ESCAPE => { this.ClosePopup(); },
+                KEY_ENTER | KEY_NEWLINE => { this.ChoosePopupItem(this.popup_hover); },
+                KEY_DOWN | KEY_UP => {
+                    this.popup_hover = NextItem(&this.popup, this.popup_hover, key == KEY_DOWN);
+                    this.damage.Add(&this.popup_area);
+                },
+                _ => {}
+            }
+
+            return;
+        }
+
+        if key == CONTROL_T && this.Modal().IsNone() {
+            this.CloseMenu();
+            this.SwitchWindow();
+            return;
+        }
+
+        if key == CONTROL_P && this.Modal().IsNone() {
+            this.CloseMenu();
+            this.Dispatch(COMMAND_LAUNCH_SEARCH, None);
+            return;
+        }
+
+        if this.menu_open >= 0 {
+            let menu = this.OpenMenuItems();
+            let count = menu.items.Length() as i32;
+
+            match key {
+                KEY_ESCAPE => { this.CloseMenu(); },
+                KEY_ENTER | KEY_NEWLINE => { this.ChooseMenuItem(this.menu_hover); },
+                KEY_DOWN | KEY_UP => {
+                    let step = if key == KEY_DOWN { 1 } else { count - 1 };
+                    let mut next = if this.menu_hover < 0 { if key == KEY_DOWN { -1 } else { 0 } } else { this.menu_hover };
+
+                    for _ in 0..count {
+                        next = (next + step + count) % count;
+
+                        if !menu.items[next as usize].separator {
+                            break;
+                        }
+                    }
+
+                    this.menu_hover = next;
+                    this.damage.Add(this.MenuBox(&menu));
+                },
+                KEY_LEFT | KEY_RIGHT => {
+                    let titles = this.menu_rects.Length() as i32;
+                    let next = (this.menu_open + if key == KEY_RIGHT { 1 } else { titles - 1 }) % titles;
+                    this.OpenMenu(next);
+                },
+                _ => {}
+            }
+
+            return;
+        }
+
+        let focused = this.Focused();
+
+        if let Some(focused) = focused {
+            if focused.app.raw_keys {
+                focused.dirty = true;
+                focused.app.Key(key);
+                return;
+            }
+        }
+
+        if key == CONTROL_Q && this.Modal().IsNone() {
+            this.RequestQuit();
+            return;
+        }
+
+        if key == CONTROL_L {
+            this.Lock();
+            return;
+        }
+
+        let Some(focused) = focused else { return; };
+
+        if key == CONTROL_W {
+            if focused.modal {
+                focused.app.Command(COMMAND_DIALOG_CANCEL);
+                this.Reap();
+            } else {
+                this.CloseWindow(focused);
+            }
+
+            return;
+        }
+
+        focused.dirty = true;
+        focused.app.Key(key);
+    }
+
+    pub fn Handle(&mut this, event: &InputEvent) {
+        if !event.mouse {
+            this.HandleKey(event.key);
+            return;
+        }
+
+        (this.mouse_x, this.mouse_y) = (Clamp(event.x, 0, SCREEN_WIDTH - 1), Clamp(event.y, 0, SCREEN_HEIGHT - 1));
+        let (x, y) = (this.mouse_x, this.mouse_y);
+
+        if this.locked {
+            if event.pressed != 0 && this.password.Empty() {
+                this.Unlock();
+            }
+
+            return;
+        }
+
+        if event.wheel != 0 {
+            if let Some(window) = this.WindowAt(x, y) {
+                if this.Modal().IsNone() || IsWindow(this.Modal(), window) {
+                    let content = window.ContentRect();
+                    window.dirty = true;
+                    window.app.Wheel(x - content.x, y - content.y, event.wheel);
+                }
+            }
+        } else if event.pressed != 0 {
+            this.Press(x, y, event.pressed);
+        } else if event.released != 0 {
+            this.Release(x, y);
+        } else {
+            this.Motion(x, y);
+        }
+    }
+
+    fn ShadowTable(&mut this, radius: i32) -> *u8 {
+        while this.shadow_tables.Length() <= radius as usize {
+            this.shadow_tables.PushBack(Vector<u8>());
+        }
+
+        if this.shadow_tables[radius as usize].Empty() {
+            let size = SHADOW_SIZE + radius;
+            let mut table = Vector<u8>();
+
+            for iy in 0..size {
+                for ix in 0..size {
+                    let dx = 2 * ix + 1 - 2 * size;
+                    let dy = 2 * iy + 1 - 2 * size;
+                    table.PushBack(ShadowAmount(SquareRoot(dx * dx + dy * dy) - 2 * radius, 255) as u8);
+                }
+            }
+
+            this.shadow_tables[radius as usize].Swap(&mut table);
+        }
+
+        this.shadow_tables[radius as usize].Data()
+    }
+
+    fn ShadowCorner(&mut this, area: &Rect, mirror_x: bool, mirror_y: bool, radius: i32, strength: i32) {
+        let clipped = area.Intersect(&this.surface.clip);
+
+        if clipped.Empty() {
+            return;
+        }
+
+        let table = this.ShadowTable(radius);
+        let size = SHADOW_SIZE + radius;
+
+        for py in clipped.y..clipped.Bottom() {
+            let iy = if mirror_y { area.Bottom() - 1 - py } else { py - area.y };
+            let line = this.surface.At(0, py);
+
+            for px in clipped.x..clipped.Right() {
+                let ix = if mirror_x { area.Right() - 1 - px } else { px - area.x };
+                let amount = unsafe { strength * table[(iy * size + ix) as usize] as i32 / 255 };
+
+                if amount > 0 {
+                    unsafe { line[px as usize] = Scale(line[px as usize] as u32, (MIX_FULL - amount) as u32) as u16; }
+                }
+            }
+        }
+    }
+
+    fn DrawShadow(&mut this, frame: &Rect, radius: i32, strength: i32) {
+        let x = frame.x;
+        let y = frame.y + SHADOW_DROP;
+        let width = frame.width;
+        let height = frame.height;
+        let reach = SHADOW_SIZE + radius;
+
+        if !MakeRect(x - SHADOW_SIZE, y - SHADOW_SIZE, width + 2 * SHADOW_SIZE, height + 2 * SHADOW_SIZE).Overlaps(&this.surface.clip) {
+            return;
+        }
+
+        for d in 1..(SHADOW_SIZE + 1) {
+            let amount = ShadowAmount(2 * d - 1, strength);
+
+            if amount > 0 {
+                this.surface.Tint(x + radius, y - d, width - 2 * radius, 1, BLACK, amount);
+                this.surface.Tint(x + radius, y + height - 1 + d, width - 2 * radius, 1, BLACK, amount);
+                this.surface.Tint(x - d, y + radius, 1, height - 2 * radius, BLACK, amount);
+                this.surface.Tint(x + width - 1 + d, y + radius, 1, height - 2 * radius, BLACK, amount);
+            }
+        }
+
+        this.surface.Tint(x + radius, frame.Bottom(), width - 2 * radius, SHADOW_DROP, BLACK, strength);
+        this.ShadowCorner(MakeRect(x - SHADOW_SIZE, y - SHADOW_SIZE, reach, reach), false, false, radius, strength);
+        this.ShadowCorner(MakeRect(x + width - radius, y - SHADOW_SIZE, reach, reach), true, false, radius, strength);
+        this.ShadowCorner(MakeRect(x - SHADOW_SIZE, y + height - radius, reach, reach), false, true, radius, strength);
+        this.ShadowCorner(MakeRect(x + width - radius, y + height - radius, reach, reach), true, true, radius, strength);
+    }
+
+    fn DrawLights(&mut this, window: &mut Window, focused: bool) {
+        let center_y = window.frame.y + TITLE_HEIGHT / 2;
+        let hover = IsWindow(this.light_window, window);
+
+        for i in 0..3 {
+            if window.modal && i > 0 {
+                continue;
+            }
+
+            let center_x = window.frame.x + LIGHT_LEFT + i * LIGHT_SPACING;
+            let (face, edge) = if !focused { (IDLE_LIGHT, IDLE_EDGE) } else if i == 0 { (RED, RED_EDGE) } else if i == 1 { (YELLOW, YELLOW_EDGE) } else { (GREEN, GREEN_EDGE) };
+            this.surface.Disc(center_x, center_y, LIGHT_RADIUS, edge);
+            this.surface.Disc(center_x, center_y, LIGHT_RADIUS - 1, face);
+
+            if hover && focused {
+                let mark = Hex(0x5A2020);
+
+                if i == 0 {
+                    this.surface.Line(center_x - 2, center_y - 2, center_x + 2, center_y + 2, mark);
+                    this.surface.Line(center_x + 2, center_y - 2, center_x - 2, center_y + 2, mark);
+                } else if i == 1 {
+                    this.surface.Fill(center_x - 3, center_y, 7, 1, Hex(0x7A5000));
+                } else {
+                    this.surface.Fill(center_x - 3, center_y, 7, 1, Hex(0x0A5A14));
+                    this.surface.Fill(center_x, center_y - 3, 1, 7, Hex(0x0A5A14));
+                }
+            }
+        }
+    }
+
+    fn DrawWindow(&mut this, window: &mut Window, focused: bool) {
+        let frame = window.frame;
+        this.DrawShadow(&frame, WINDOW_RADIUS, if focused { 15 } else { 8 });
+        this.surface.RoundedFill(frame.x, frame.y, frame.width, frame.height, WINDOW_RADIUS, if focused { unsafe { FRAME_EDGE } } else { unsafe { WINDOW_EDGE } });
+        let title_face = if focused { unsafe { TITLE_FACE } } else { unsafe { TITLE_IDLE_FACE } };
+        let inner = WINDOW_RADIUS - 1;
+
+        for row in 0..(TITLE_HEIGHT - 2) {
+            let inset = if row < inner { CornerInset(inner, row) } else { 0 };
+            this.surface.Fill(frame.x + 1 + inset, frame.y + 1 + row, frame.width - 2 - 2 * inset, 1, title_face);
+        }
+
+        this.surface.Fill(frame.x + 1, frame.y + TITLE_HEIGHT - 1, frame.width - 2, 1, if focused { unsafe { TITLE_LINE } } else { unsafe { TITLE_IDLE_LINE } });
+        let content = window.ContentRect();
+        let straight = content.height - inner;
+        this.surface.Blit(&window.content, 0, 0, content.width, straight, content.x, content.y);
+
+        for row in 0..inner {
+            let inset = CornerInset(inner, inner - 1 - row);
+            let line = straight + row;
+            this.surface.Blit(&window.content, inset, line, content.width - 2 * inset, 1, content.x + inset, content.y + line);
+        }
+
+        this.DrawLights(window, focused);
+        let saved = this.surface.clip;
+        let title_left = frame.x + LIGHT_LEFT + 3 * LIGHT_SPACING;
+        this.surface.SetClip(MakeRect(title_left, frame.y, frame.width - (title_left - frame.x) - 8, TITLE_HEIGHT).Intersect(&saved));
+        let width = TextWidth(&window.title);
+        let x = Max(frame.x + (frame.width - width) / 2, title_left);
+        this.surface.Text(x, frame.y + (TITLE_HEIGHT - FONT_HEIGHT) / 2, &window.title, if focused { unsafe { TITLE_TEXT } } else { unsafe { TITLE_IDLE_TEXT } });
+        this.surface.clip = saved;
+
+        if window.resizable && !window.zoomed {
+            let (right, bottom) = (frame.Right() - 4, frame.Bottom() - 4);
+            this.surface.Line(right - 7, bottom, right, bottom - 7, Hex(0xB0B0B0));
+            this.surface.Line(right - 3, bottom, right, bottom - 3, Hex(0xB0B0B0));
+        }
+    }
+
+    fn DrawMenuBar(&mut this) {
+        unsafe { this.surface.Tint(0, 0, SCREEN_WIDTH, MENU_HEIGHT - 1, if DARK_THEME { BLACK } else { WHITE }, 24); }
+        this.surface.Tint(0, MENU_HEIGHT - 1, SCREEN_WIDTH, 1, BLACK, 6);
+        this.MenuTitles();
+
+        for i in 0..this.menu_rects.Length() {
+            let rect = this.menu_rects[i];
+            let open = this.menu_open == i as i32;
+
+            if open {
+                this.surface.RoundedTint(rect.x, 2, rect.width, MENU_HEIGHT - 4, 5, BLACK, 5);
+            }
+
+            if i == 0 {
+                unsafe { DrawLogo(&mut this.surface, rect.x + 5, 3, TEXT); }
+            } else if let Some(app) = this.menu_app {
+                if i == 1 {
+                    unsafe { this.surface.BoldText(rect.x + 8, 3, &app.name, TEXT); }
+                } else {
+                    unsafe { this.surface.Text(rect.x + 8, 3, &app.menus[i - 2].title, TEXT); }
+                }
+            }
+        }
+
+        let minutes = this.Now() / 60000;
+        let mut clock = "up " + String::FromInteger(minutes / 60) + ":" + (if minutes % 60 < 10 { "0" } else { "" }) + String::FromInteger(minutes % 60);
+
+        if this.show_rate {
+            clock = String::FromInteger(this.rate) + " fps   " + clock;
+        }
+
+        unsafe { this.surface.Text(SCREEN_WIDTH - TextWidth(&clock) - 12, 3, &clock, TEXT); }
+    }
+
+    fn DrawOpenMenu(&mut this) {
+        let menu = this.OpenMenuItems();
+        let area = this.MenuBox(&menu);
+        this.DrawMenuIn(&menu, &area, this.menu_hover);
+    }
+
+    fn DrawMenuIn(&mut this, menu: &Menu, area: &Rect, hover_index: i32) {
+        this.DrawShadow(area, 6, 10);
+        unsafe { this.surface.RoundedBox(area.x, area.y, area.width, area.height, 6, MENU_FACE, MENU_EDGE); }
+        let mut top = area.y + 4;
+
+        for i in 0..menu.items.Length() {
+            let item = &menu.items[i];
+
+            if item.separator {
+                unsafe { this.surface.Fill(area.x + 10, top + 4, area.width - 20, 1, SEPARATOR); }
+                top += MENU_SEPARATOR_HEIGHT;
+                continue;
+            }
+
+            let hover = hover_index == i as i32;
+
+            if hover {
+                unsafe { this.surface.RoundedFill(area.x + 4, top, area.width - 8, MENU_ITEM_HEIGHT, 5, ACCENT); }
+            }
+
+            let color = if !item.enabled { unsafe { TEXT_DIM } } else if hover { WHITE } else { unsafe { TEXT } };
+            this.surface.Text(area.x + 14, top + 3, &item.label, color);
+
+            if !item.shortcut.Empty() {
+                let width = TextWidth(&item.shortcut);
+                this.surface.Text(area.Right() - 14 - width, top + 3, &item.shortcut, if hover { WHITE } else { unsafe { TEXT_DIM } });
+            }
+
+            top += MENU_ITEM_HEIGHT;
+        }
+    }
+
+    fn DrawDock(&mut this) {
+        let dock = this.DockRect();
+        this.surface.RoundedTint(dock.x, dock.y, dock.width, dock.height, 14, WHITE, 12);
+        this.surface.Tint(dock.x + 12, dock.y, dock.width - 24, 1, WHITE, 16);
+
+        for i in 0..this.dock.Length() {
+            let x = this.DockIconX(i as i32);
+            DrawAppIcon(&mut this.surface, this.dock[i].icon, x, dock.y + 4);
+
+            if this.Running(this.dock[i].icon) {
+                this.surface.Fill(x + DOCK_ICON / 2 - 1, dock.Bottom() - 6, 3, 3, Hex(0x303030));
+            }
+        }
+
+        if this.dock_hover >= 0 {
+            let tip = this.TooltipRect(this.dock_hover);
+            this.surface.RoundedFill(tip.x, tip.y, tip.width, tip.height, 6, Hex(0x3A3A3C));
+            this.surface.Text(tip.x + 8, tip.y + 3, &this.dock[this.dock_hover as usize].name, WHITE);
+        }
+    }
+
+    fn DrawCursor(&mut this) {
+        for row in 0..CURSOR_HEIGHT {
+            for column in 0..CURSOR_WIDTH {
+                let mark = this.cursor[(row * CURSOR_WIDTH + column) as usize];
+
+                if mark == b'B' {
+                    this.surface.Pixel(this.cursor_x + column, this.cursor_y + row, BLACK);
+                } else if mark == b'W' {
+                    this.surface.Pixel(this.cursor_x + column, this.cursor_y + row, WHITE);
+                }
+            }
+        }
+    }
+
+    fn Compose(&mut this, rect: &Rect) {
+        let mut top = this.windows.Length();
+
+        while top > 0 {
+            top -= 1;
+            let window = this.windows[top];
+
+            if window.Shown() && window.ShadowRect().Overlaps(rect) {
+                let frame = window.frame;
+                let opaque = MakeRect(frame.x, frame.y + WINDOW_RADIUS, frame.width, frame.height - 2 * WINDOW_RADIUS).Intersect(rect);
+
+                if opaque.Area() * 4 >= rect.Area() {
+                    let mut pieces = Vector<Rect>();
+                    Subtract(rect, &opaque, &mut pieces);
+
+                    for i in 0..pieces.Length() {
+                        this.ComposeFrom(&pieces[i], 0);
+                    }
+
+                    this.ComposeFrom(&opaque, top);
+                    return;
+                }
+
+                break;
+            }
+        }
+
+        this.ComposeFrom(rect, 0);
+    }
+
+    fn ComposeFrom(&mut this, rect: &Rect, first: usize) {
+        this.surface.SetClip(rect);
+
+        if this.locked {
+            this.DrawLock();
+
+            if MakeRect(this.cursor_x, this.cursor_y, CURSOR_WIDTH, CURSOR_HEIGHT).Overlaps(rect) {
+                this.DrawCursor();
+            }
+
+            return;
+        }
+
+        if first == 0 {
+            this.surface.Blit(&this.wallpaper, rect.x, rect.y, rect.width, rect.height, rect.x, rect.y);
+            this.DrawIcons(rect);
+        }
+
+        let focused = this.Focused();
+
+        for i in first..this.windows.Length() {
+            let window = this.windows[i];
+
+            if window.Shown() && window.ShadowRect().Overlaps(rect) {
+                this.DrawWindow(window, IsWindow(focused, window));
+            }
+        }
+
+        if !this.snap.Empty() && this.snap.Grown(2).Overlaps(rect) {
+            unsafe { this.surface.RoundedTint(this.snap.x + 6, this.snap.y + 6, this.snap.width - 12, this.snap.height - 12, 12, ACCENT, 10); }
+        }
+
+        if this.DockRect().Grown(2).Overlaps(rect) || (this.dock_hover >= 0 && this.TooltipRect(this.dock_hover).Overlaps(rect)) {
+            this.DrawDock();
+        }
+
+        if rect.y < MENU_HEIGHT {
+            this.DrawMenuBar();
+        }
+
+        if this.menu_open >= 0 {
+            this.DrawOpenMenu();
+        }
+
+        if this.popup_open && this.popup_area.Grown(SHADOW_REACH).Overlaps(rect) {
+            let menu = CopyMenu(&this.popup);
+            let area = this.popup_area;
+            this.DrawMenuIn(&menu, &area, this.popup_hover);
+        }
+
+        if this.switcher_until != 0 && this.SwitcherRect().Grown(SHADOW_REACH).Overlaps(rect) {
+            this.DrawSwitcher();
+        }
+
+        if this.drag == DRAG_FILE && this.drag_rect.Overlaps(rect) {
+            DrawLargeIcon(&mut this.surface, this.drag_kind, this.drag_rect.x, this.drag_rect.y, false);
+        }
+
+        if MakeRect(this.cursor_x, this.cursor_y, CURSOR_WIDTH, CURSOR_HEIGHT).Overlaps(rect) {
+            this.DrawCursor();
+        }
+    }
+
+    fn Reap(&mut this) {
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+
+            if i < this.windows.Length() && this.windows[i].closing {
+                this.windows[i].closing = false;
+                this.CloseWindow(this.windows[i]);
+            }
+        }
+    }
+
+    pub fn Frame(&mut this) -> bool {
+        this.Reap();
+        let focused = this.Focused();
+
+        for i in 0..this.windows.Length() {
+            let window = this.windows[i];
+            let active = IsWindow(focused, window) && !this.locked;
+
+            if window.app.active != active {
+                window.app.active = active;
+                window.dirty = true;
+            }
+        }
+
+        for i in 0..this.windows.Length() {
+            let window = this.windows[i];
+
+            if window.dirty {
+                window.dirty = false;
+                window.content.ResetClip();
+                window.app.Paint(&mut window.content);
+
+                if window.Shown() {
+                    this.damage.Add(window.ContentRect());
+                }
+            }
+        }
+
+        if this.switcher_until != 0 && this.Now() >= this.switcher_until {
+            this.switcher_until = 0;
+            this.damage.Add(this.SwitcherRect().Grown(SHADOW_REACH));
+        }
+
+        let minute = this.Now() / 60000;
+
+        if minute != this.minute {
+            this.minute = minute;
+            this.DamageMenuBar();
+
+            if this.locked {
+                this.damage.Add(MakeRect(0, LOCK_CLOCK_TOP, SCREEN_WIDTH, 100));
+            }
+        }
+
+        if this.mouse_x != this.cursor_x || this.mouse_y != this.cursor_y {
+            this.damage.Add(MakeRect(this.cursor_x, this.cursor_y, CURSOR_WIDTH, CURSOR_HEIGHT));
+            (this.cursor_x, this.cursor_y) = (this.mouse_x, this.mouse_y);
+            this.damage.Add(MakeRect(this.cursor_x, this.cursor_y, CURSOR_WIDTH, CURSOR_HEIGHT));
+        }
+
+        if this.damage.Empty() && this.previous.Empty() {
+            return false;
+        }
+
+        for i in 0..this.damage.rects.Length() {
+            this.Compose(&this.damage.rects[i]);
+        }
+
+        let mut copy = DamageList();
+
+        for i in 0..this.damage.rects.Length() {
+            copy.Add(&this.damage.rects[i]);
+        }
+
+        for i in 0..this.previous.rects.Length() {
+            copy.Add(&this.previous.rects[i]);
+        }
+
+        this.surface.ResetClip();
+        this.screen.WaitReady();
+        this.back.Attach(this.screen.pixels, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+
+        for i in 0..copy.rects.Length() {
+            let rect = copy.rects[i];
+
+            if this.accelerated && !this.screen.CopyScene(rect.x, rect.y, rect.width, rect.height, i == 0) {
+                this.accelerated = false;
+            }
+
+            if !this.accelerated {
+                this.back.Blit(&this.surface, rect.x, rect.y, rect.width, rect.height, rect.x, rect.y);
+            }
+        }
+
+        if this.accelerated {
+            this.screen.WaitCopies();
+        }
+
+        this.screen.Swap();
+        this.previous.rects.Swap(&mut this.damage.rects);
+        this.damage.rects.Clear();
+        this.CountFrame();
+        true
+    }
+
+    fn CountFrame(&mut this) {
+        let now = this.Now();
+        this.rate_frames += 1;
+
+        if now - this.rate_start >= 1000 {
+            let rate = this.rate_frames * 1000 / (now - this.rate_start);
+            (this.rate_frames, this.rate_start) = (0, now);
+
+            if rate != this.rate && this.show_rate {
+                this.DamageMenuBar();
+            }
+
+            this.rate = rate;
+        }
+    }
+
+    pub fn Run(&mut this) {
+        while this.running {
+            while this.running && this.input.Next(&mut this.event) {
+                this.Handle(&this.event);
+            }
+
+            let now = this.Now();
+
+            for i in 0..this.windows.Length() {
+                this.windows[i].app.Tick(now);
+            }
+
+            if !this.running {
+                break;
+            }
+
+            if !this.Frame() {
+                InputSleep(IDLE_MS);
+            }
+        }
+
+        let mut i = this.windows.Length();
+
+        while i > 0 {
+            i -= 1;
+            unsafe { Unique<Window>::FromRaw(this.windows[i]); }
+        }
+
+        this.windows.Clear();
+        this.Close();
+    }
+}
+
+class AlertApp: App {
+    owner: Option<&mut App>,
+    message: String,
+    command: u32;
+
+    AlertApp(&mut this, owner: Option<&mut App>, message: &str, action: &str, command: u32): App("Svarog", 0) {
+        this.owner = owner;
+        this.message = message.ToString();
+        this.command = command;
+        let cancel = Create<Button>("Cancel", COMMAND_DIALOG_CANCEL);
+        let ok = Create<Button>(action, COMMAND_DIALOG_OK);
+        ok.default = true;
+        cancel.visible = command != 0;
+        this.Add(cancel);
+        this.Add(ok);
+        this.focus = 1;
+        ok.focused = true;
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.widgets[0].Place(width - 196, height - 38, 84, 26);
+        this.widgets[1].Place(width - 100, height - 38, 84, 26);
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        unsafe { surface.Fill(0, 0, surface.width, surface.height, WINDOW_FACE); }
+        surface.Disc(30, 30, 14, Hex(0xFFB020));
+        surface.BoldText(27, 22, "!", WHITE);
+        unsafe { surface.Text(56, 22, &this.message, TEXT); }
+        this.PaintWidgets(surface);
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        if key == KEY_ESCAPE {
+            this.Command(COMMAND_DIALOG_CANCEL);
+        } else if key == KEY_ENTER || key == KEY_NEWLINE {
+            this.Command(COMMAND_DIALOG_OK);
+        } else {
+            this.DefaultKey(key);
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if this.window.Unwrap().closing {
+            return;
+        }
+
+        this.Close();
+
+        if command != COMMAND_DIALOG_OK || this.command == 0 { return; }
+
+        if let Some(owner) = this.owner {
+            owner.Invalidate();
+            owner.Command(this.command);
+        } else {
+            this.GetDesktop().Dispatch(this.command, None);
+        }
+    }
+}
+
+class PromptApp: App {
+    owner: Option<&mut App>,
+    message: String,
+    field: &mut TextField,
+    command: u32;
+
+    PromptApp(&mut this, owner: Option<&mut App>, message: &str, text: &String, command: u32): App("Svarog", 0) {
+        this.owner = owner;
+        this.message = message.ToString();
+        this.command = command;
+        this.field = Create<TextField>(COMMAND_DIALOG_OK);
+        this.field.SetText(text);
+        let cancel = Create<Button>("Cancel", COMMAND_DIALOG_CANCEL);
+        let ok = Create<Button>("OK", COMMAND_DIALOG_OK);
+        ok.default = true;
+        this.Add(this.field);
+        this.Add(cancel);
+        this.Add(ok);
+        this.focus = 0;
+        this.field.focused = true;
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.widgets[0].Place(16, 40, width - 32, 26);
+        this.widgets[1].Place(width - 196, height - 38, 84, 26);
+        this.widgets[2].Place(width - 100, height - 38, 84, 26);
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        unsafe {
+            surface.Fill(0, 0, surface.width, surface.height, WINDOW_FACE);
+            surface.Text(16, 12, &this.message, TEXT);
+        }
+        this.PaintWidgets(surface);
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        if key == KEY_ESCAPE {
+            this.Command(COMMAND_DIALOG_CANCEL);
+        } else {
+            this.DefaultKey(key);
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if this.window.Unwrap().closing {
+            return;
+        }
+
+        this.Close();
+
+        if let (Some(owner), true) = (this.owner, command == COMMAND_DIALOG_OK && !this.field.text.Empty()) {
+            owner.reply = this.field.text.Copy();
+            owner.Invalidate();
+            owner.Command(this.command);
+        }
+    }
+}

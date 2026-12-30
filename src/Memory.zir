@@ -14,76 +14,80 @@
  * limitations under the License.
  */
 
-#[include "src/Trap.zir" : *]
+use src::Trap::{DisableInterrupts, RestoreInterrupts};
 
 const BRAM_START: u32 = 0x00000000;
 const BRAM_END: u32 = 0x00004000;
-const SDRAM_START: u32 = 0x40000000;
+pub const SDRAM_START: u32 = 0x40000000;
 const SDRAM_END: u32 = 0x40800000;
-const FLASH_START: u32 = 0x80000000;
-const FLASH_END: u32 = 0x80800000;
+pub const FLASH_START: u32 = 0x80000000;
+pub const FLASH_END: u32 = 0x80800000;
 
 const HEAP_ALIGNMENT: u32 = 8;
 const BLOCK_HEADER_SIZE: u32 = 16;
 const KERNEL_ALLOCATION_OWNER: u32 = 0xFFFFFFFF;
 
-static mut kernel_end: u32 = 0;
-static mut heap_start: u32 = 0;
-static mut heap_end: u32 = 0;
+pub static mut kernel_end: u32 = 0;
+pub static mut heap_start: u32 = 0;
+pub static mut heap_end: u32 = 0;
 
 fn AlignUp(value: u32, alignment: u32) -> u32 {
     (value + alignment - 1) / alignment * alignment
 }
 
 fn BlockSize(block: u32) -> u32 {
-    *(block as *u32)
+    unsafe { *(block as *u32) }
 }
 
 fn BlockUsed(block: u32) -> bool {
-    *((block + 4) as *u32) != 0
+    unsafe { *((block + 4) as *u32) != 0 }
 }
 
 fn BlockOwner(block: u32) -> u32 {
-    *((block + 8) as *u32)
+    unsafe { *((block + 8) as *u32) }
 }
 
 fn SetBlock(block: u32, size: u32, used: bool, owner: u32) {
-    *(block as *mut u32) = size;
-    *((block + 4) as *mut u32) = if used { 1 } else { 0 };
-    *((block + 8) as *mut u32) = owner;
+    unsafe {
+        *(block as *mut u32) = size;
+        *((block + 4) as *mut u32) = if used { 1 } else { 0 };
+        *((block + 8) as *mut u32) = owner;
+    }
 }
 
 fn NextBlock(block: u32) -> u32 {
     block + BLOCK_HEADER_SIZE + BlockSize(block)
 }
 
-fn InitializeMemory(image_end: u32) {
-    kernel_end = image_end;
-    heap_start = AlignUp(image_end, HEAP_ALIGNMENT);
-    heap_end = SDRAM_END;
-    SetBlock(heap_start, heap_end - heap_start - BLOCK_HEADER_SIZE, false, KERNEL_ALLOCATION_OWNER);
+pub fn InitializeMemory(image_end: u32) {
+    unsafe {
+        kernel_end = image_end;
+        heap_start = AlignUp(image_end, HEAP_ALIGNMENT);
+        heap_end = SDRAM_END;
+        SetBlock(heap_start, heap_end - heap_start - BLOCK_HEADER_SIZE, false, KERNEL_ALLOCATION_OWNER);
+    }
 }
 
-fn Allocate(size: u32) -> *mut u8 {
+pub fn Allocate(size: u32) -> *mut u8 {
     AllocateWithOwner(size, KERNEL_ALLOCATION_OWNER)
 }
 
-fn AllocateForProcess(size: u32, owner: u32) -> *mut u8 {
+pub fn AllocateForProcess(size: u32, owner: u32) -> *mut u8 {
     AllocateWithOwner(size, owner)
 }
 
 fn AllocateWithOwner(size: u32, owner: u32) -> *mut u8 {
     let interrupts = DisableInterrupts();
 
-    if size == 0 || size > heap_end - heap_start {
+    if unsafe { size == 0 || size > heap_end - heap_start } {
         RestoreInterrupts(interrupts);
         return null;
     }
 
     let needed = AlignUp(size, HEAP_ALIGNMENT);
-    let mut block = heap_start;
+    let mut block = unsafe { heap_start };
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let block_size = BlockSize(block);
 
         if !BlockUsed(block) && block_size >= needed {
@@ -95,7 +99,7 @@ fn AllocateWithOwner(size: u32, owner: u32) -> *mut u8 {
             }
 
             RestoreInterrupts(interrupts);
-            return (block + BLOCK_HEADER_SIZE) as *mut u8;
+            return unsafe { (block + BLOCK_HEADER_SIZE) as *mut u8 };
         }
 
         block = NextBlock(block);
@@ -105,18 +109,18 @@ fn AllocateWithOwner(size: u32, owner: u32) -> *mut u8 {
     null
 }
 
-fn AllocateAligned(size: u32, alignment: u32, owner: u32) -> *mut u8 {
+pub fn AllocateAligned(size: u32, alignment: u32, owner: u32) -> *mut u8 {
     let interrupts = DisableInterrupts();
 
-    if size == 0 || size > heap_end - heap_start {
+    if unsafe { size == 0 || size > heap_end - heap_start } {
         RestoreInterrupts(interrupts);
         return null;
     }
 
     let needed = AlignUp(size, HEAP_ALIGNMENT);
-    let mut block = heap_start;
+    let mut block = unsafe { heap_start };
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let block_size = BlockSize(block);
 
         if !BlockUsed(block) {
@@ -146,7 +150,7 @@ fn AllocateAligned(size: u32, alignment: u32, owner: u32) -> *mut u8 {
                 }
 
                 RestoreInterrupts(interrupts);
-                return start as *mut u8;
+                return unsafe { start as *mut u8 };
             }
         }
 
@@ -157,21 +161,21 @@ fn AllocateAligned(size: u32, alignment: u32, owner: u32) -> *mut u8 {
     null
 }
 
-fn Free(pointer: *mut u8) -> bool {
+pub fn Free(pointer: *mut u8) -> bool {
     FreeWithOwner(pointer, KERNEL_ALLOCATION_OWNER, false)
 }
 
-fn FreeForProcess(pointer: *mut u8, owner: u32) -> bool {
+pub fn FreeForProcess(pointer: *mut u8, owner: u32) -> bool {
     FreeWithOwner(pointer, owner, true)
 }
 
 fn FreeWithOwner(pointer: *mut u8, owner: u32, check_owner: bool) -> bool {
     let interrupts = DisableInterrupts();
     let address = pointer as u32;
-    let mut block = heap_start;
+    let mut block = unsafe { heap_start };
     let mut found = false;
 
-    while block < heap_end && !found {
+    while unsafe { block < heap_end && !found } {
         if block + BLOCK_HEADER_SIZE == address && BlockUsed(block) && (!check_owner || BlockOwner(block) == owner) {
             SetBlock(block, BlockSize(block), false, KERNEL_ALLOCATION_OWNER);
             found = true;
@@ -180,12 +184,12 @@ fn FreeWithOwner(pointer: *mut u8, owner: u32, check_owner: bool) -> bool {
         }
     }
 
-    block = heap_start;
+    unsafe { block = heap_start; }
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let next = NextBlock(block);
 
-        if next < heap_end && !BlockUsed(block) && !BlockUsed(next) {
+        if unsafe { next < heap_end && !BlockUsed(block) && !BlockUsed(next) } {
             SetBlock(block, BlockSize(block) + BLOCK_HEADER_SIZE + BlockSize(next), false, KERNEL_ALLOCATION_OWNER);
         } else {
             block = next;
@@ -196,11 +200,11 @@ fn FreeWithOwner(pointer: *mut u8, owner: u32, check_owner: bool) -> bool {
     found
 }
 
-fn FreeProcessAllocations(owner: u32) {
+pub fn FreeProcessAllocations(owner: u32) {
     let interrupts = DisableInterrupts();
-    let mut block = heap_start;
+    let mut block = unsafe { heap_start };
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let block_size = BlockSize(block);
         let next = block + BLOCK_HEADER_SIZE + block_size;
 
@@ -211,12 +215,12 @@ fn FreeProcessAllocations(owner: u32) {
         block = next;
     }
 
-    block = heap_start;
+    unsafe { block = heap_start; }
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let next = NextBlock(block);
 
-        if next < heap_end && !BlockUsed(block) && !BlockUsed(next) {
+        if unsafe { next < heap_end && !BlockUsed(block) && !BlockUsed(next) } {
             SetBlock(block, BlockSize(block) + BLOCK_HEADER_SIZE + BlockSize(next), false, KERNEL_ALLOCATION_OWNER);
         } else {
             block = next;
@@ -226,14 +230,14 @@ fn FreeProcessAllocations(owner: u32) {
     RestoreInterrupts(interrupts);
 }
 
-fn GetHeapStatistics(used: *mut u32, free: *mut u32, largest_free: *mut u32) {
+pub fn GetHeapStatistics(used: &mut u32, free: &mut u32, largest_free: &mut u32) {
     let interrupts = DisableInterrupts();
-    let mut block = heap_start;
+    let mut block = unsafe { heap_start };
     *used = 0;
     *free = 0;
     *largest_free = 0;
 
-    while block < heap_end {
+    while unsafe { block < heap_end } {
         let block_size = BlockSize(block);
 
         if BlockUsed(block) {

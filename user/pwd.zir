@@ -14,16 +14,18 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::file::AbsolutePath;
+use std::io::WriteLine;
+use Common::System::ErrorMessage;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     match AbsolutePath(".".ToString()) {
-        Result<String, IOError>::Ok(folder) => {
-            WriteLine(folder);
+        Ok(folder) => {
+            WriteLine(folder.Text());
             0
         },
-        Result<String, IOError>::Err(error) => {
-            WriteLine(ErrorMessage(error));
+        Err(error) => {
+            WriteLine(ErrorMessage(&error));
             1
         }
     }

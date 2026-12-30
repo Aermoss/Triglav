@@ -1,0 +1,163 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{Write, WriteLine};
+use Common::Graphics::{GRAPHICS_HEIGHT, GRAPHICS_WIDTH, GRAPHICS_WITH_TEXT, Rgb, Screen};
+use Common::Input::{Input, InputEvent, KEY_ESCAPE, MOUSE_LEFT, MOUSE_RIGHT};
+
+const CELL: u32 = 4;
+const COLUMNS: u32 = GRAPHICS_WIDTH / CELL;
+const ROWS: u32 = GRAPHICS_HEIGHT / CELL;
+const TOP_ROWS: u32 = 4;
+const OLDEST: u32 = 63;
+
+static mut seed: u32 = 777;
+
+fn Random() -> u32 {
+    unsafe { seed = seed * 1103515245 + 12345; }
+    unsafe { seed >> 16 }
+}
+
+fn Randomize(cells: &mut Vector<u8>) {
+    for y in 0..ROWS {
+        for x in 0..COLUMNS {
+            cells[(y * COLUMNS + x) as usize] = if y >= TOP_ROWS && (Random() % 5) == 0 { 1 } else { 0 };
+        }
+    }
+}
+
+fn ShowStatus(generation: u32, paused: bool) {
+    Write("\x1B[1;1H LIFE  " + String::FromInteger(generation) + (if paused { " paused" } else { "" }) + "   mouse draws  space pause  r random  c clear  q quit\x1B[K");
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+
+    if !screen.Open(GRAPHICS_WITH_TEXT) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    let mut colors = Vector<u32>();
+    colors.PushBack(Rgb(4, 6, 12));
+
+    for age in 1..(OLDEST + 1) {
+        let fade = age * 4;
+        let color = Rgb(if fade < 200 { 200 - fade } else { 0 }, 255 - fade, 120 + fade / 2);
+        colors.PushBack(color | (color << 16));
+    }
+
+    colors[0] = colors[0] | (colors[0] << 16);
+    let count = (COLUMNS * ROWS) as usize;
+    let mut cells = Vector<u8>();
+    let mut next = Vector<u8>();
+    cells.Resize(count);
+    next.Resize(count);
+    Randomize(&mut cells);
+
+    let mut input = Input();
+    let mut event = InputEvent();
+    let mut paused = false;
+    let mut generation: u32 = 0;
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    input.EnableMouse();
+    input.QueryTerminal(GRAPHICS_WIDTH as i32, GRAPHICS_HEIGHT as i32);
+    ShowStatus(generation, paused);
+
+    loop {
+        while input.Next(&mut event) {
+            if event.mouse && (event.buttons & (MOUSE_LEFT | MOUSE_RIGHT)) != 0 {
+                let (x, y) = ((event.x / CELL as i32) as u32, (event.y / CELL as i32) as u32);
+
+                if x < COLUMNS && y >= TOP_ROWS && y < ROWS {
+                    cells[(y * COLUMNS + x) as usize] = if (event.buttons & MOUSE_LEFT) != 0 { 1 } else { 0 };
+                }
+            } else if event.key == ' ' as u32 {
+                paused = !paused;
+                ShowStatus(generation, paused);
+            } else if event.key == 'r' as u32 || event.key == 'R' as u32 {
+                Randomize(&mut cells);
+                generation = 0;
+            } else if event.key == 'c' as u32 || event.key == 'C' as u32 {
+                for i in 0..count {
+                    cells[i] = 0;
+                }
+
+                generation = 0;
+            } else if event.key == 'q' as u32 || event.key == 'Q' as u32 || event.key == 0x18 || event.key == KEY_ESCAPE {
+                input.DisableMouse();
+                screen.Close();
+                Write("\x1B[0m\x1B[2J\x1B[H");
+                return 0;
+            }
+        }
+
+        if !paused {
+            for y in TOP_ROWS..ROWS {
+                let up = if y == TOP_ROWS { ROWS - 1 } else { y - 1 };
+                let down = if y + 1 == ROWS { TOP_ROWS } else { y + 1 };
+
+                for x in 0..COLUMNS {
+                    let left = if x == 0 { COLUMNS - 1 } else { x - 1 };
+                    let right = if x + 1 == COLUMNS { 0 } else { x + 1 };
+                    let mut neighbours: u32 = 0;
+
+                    for row in [up, y, down] {
+                        for column in [left, x, right] {
+                            if (row != y || column != x) && cells[(row * COLUMNS + column) as usize] != 0 {
+                                neighbours += 1;
+                            }
+                        }
+                    }
+
+                    let age = cells[(y * COLUMNS + x) as usize] as u32;
+                    next[(y * COLUMNS + x) as usize] = if age != 0 && (neighbours == 2 || neighbours == 3) {
+                        (if age < OLDEST { age + 1 } else { OLDEST }) as u8
+                    } else if age == 0 && neighbours == 3 { 1 } else { 0 };
+                }
+            }
+
+            cells.Swap(&mut next);
+            generation += 1;
+
+            if generation % 20 == 0 {
+                ShowStatus(generation, paused);
+            }
+        }
+
+        let words = unsafe { screen.pixels as *mut u32 };
+
+        for y in 0..ROWS {
+            let row = (y * CELL * GRAPHICS_WIDTH / 2) as usize;
+
+            for x in 0..COLUMNS {
+                let pair = colors[cells[(y * COLUMNS + x) as usize] as usize];
+                let mut index = row + (x * CELL / 2) as usize;
+
+                for _ in 0..CELL {
+                    unsafe {
+                        words[index] = pair;
+                        words[index + 1] = pair;
+                    }
+                    index += (GRAPHICS_WIDTH / 2) as usize;
+                }
+            }
+        }
+
+        screen.Present();
+    }
+}

@@ -14,21 +14,24 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::io::WriteLine;
+use Common::System::FILE_OK;
 
 const SYSTEM_DEBUG_POKE: u32 = 33;
 
 fn DebugPoke(address: u32, value: u32) -> bool {
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_DEBUG_POKE), a0(address), a1(value) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_DEBUG_POKE), a0(address), a1(value) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
     result == FILE_OK
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 3 {
         WriteLine("Usage: poke <address> <value>");
         return 1;

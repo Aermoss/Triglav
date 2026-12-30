@@ -1,0 +1,563 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{Write, WriteLine};
+use std::time::Instant;
+use Common::Graphics::{GRAPHICS_WIDTH, GRAPHICS_WITH_TEXT, Screen};
+use Common::Input::{Input, InputEvent, KEY_ESCAPE, KEY_LEFT, KEY_RIGHT};
+
+const WIDTH: i32 = 400;
+const HEIGHT: i32 = 300;
+const ONE: i32 = 1024;
+const EPSILON: i32 = 12;
+const FAR: i32 = 1 << 24;
+const GROUND_LIMIT: i32 = 14 * ONE;
+const BOUNCES: i32 = 6;
+const PREVIEW: i32 = 5;
+const SPHERES: usize = 10;
+const DIFFUSE: i32 = 0;
+const METAL: i32 = 1;
+const GLASS: i32 = 2;
+const COLOR_LIMIT: i32 = 3 * ONE;
+const SHOW_MS: u32 = 500;
+const COS_STEP: i32 = 989;
+const SIN_STEP: i32 = 265;
+
+static sphere_x: [i32; 10] = [0, -2304, 2304, -922, 1024, 154, -3277, 3072, -1536, 1741];
+static sphere_y: [i32; 10] = [1024, 819, 819, 358, 307, 256, 512, 461, 358, 256];
+static sphere_z: [i32; 10] = [0, -614, -614, 1638, 1843, 2458, 1229, 1434, -2662, -2560];
+static sphere_radius: [i32; 10] = [1024, 819, 819, 358, 307, 256, 512, 461, 358, 256];
+static sphere_kind: [i32; 10] = [2, 0, 1, 0, 1, 0, 0, 1, 2, 0];
+static sphere_red: [i32; 10] = [1024, 840, 950, 160, 300, 940, 560, 960, 1024, 220];
+static sphere_green: [i32; 10] = [1024, 230, 720, 330, 900, 940, 220, 960, 1024, 760];
+static sphere_blue: [i32; 10] = [1024, 180, 310, 860, 420, 920, 800, 980, 1024, 820];
+static sphere_fuzz: [i32; 10] = [0, 0, 40, 0, 120, 0, 0, 0, 0, 0];
+static bayer: [i32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+fn Mul(a: i32, b: i32) -> i32 {
+    (a * b) >> 10
+}
+
+fn Div(a: i32, b: i32) -> i32 {
+    (a << 10) / b
+}
+
+fn Limit(value: i32, low: i32, high: i32) -> i32 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+fn Root(value: u32) -> u32 {
+    let mut rest = value;
+    let mut root: u32 = 0;
+    let mut bit: u32 = 1 << 30;
+
+    while bit > rest {
+        bit >>= 2;
+    }
+
+    while bit != 0 {
+        if rest >= root + bit {
+            rest -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+
+        bit >>= 2;
+    }
+
+    root
+}
+
+class Vec {
+    pub x = 0,
+    pub y = 0,
+    pub z = 0;
+
+    Vec(&mut this) {}
+
+    Vec(&mut this, x: i32, y: i32, z: i32) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+    }
+}
+
+fn Add(a: &Vec, b: &Vec) -> Vec {
+    Vec(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+fn Sub(a: &Vec, b: &Vec) -> Vec {
+    Vec(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn Scale(a: &Vec, s: i32) -> Vec {
+    Vec(Mul(a.x, s), Mul(a.y, s), Mul(a.z, s))
+}
+
+fn Times(a: &Vec, b: &Vec) -> Vec {
+    Vec(Mul(a.x, b.x), Mul(a.y, b.y), Mul(a.z, b.z))
+}
+
+fn Dot(a: &Vec, b: &Vec) -> i32 {
+    Mul(a.x, b.x) + Mul(a.y, b.y) + Mul(a.z, b.z)
+}
+
+fn Cross(a: &Vec, b: &Vec) -> Vec {
+    Vec(Mul(a.y, b.z) - Mul(a.z, b.y), Mul(a.z, b.x) - Mul(a.x, b.z), Mul(a.x, b.y) - Mul(a.y, b.x))
+}
+
+fn Normalize(a: &Vec) -> Vec {
+    let length = Root((a.x * a.x + a.y * a.y + a.z * a.z) as u32) as i32;
+
+    if length == 0 {
+        return Vec(0, ONE, 0);
+    }
+
+    Vec(a.x * ONE / length, a.y * ONE / length, a.z * ONE / length)
+}
+
+class Tracer {
+    accumulated = Vector<u32>(),
+    pub display = Vector<u16>(),
+    samples = Vector<u32>(),
+    gamma = Vector<u8>(),
+    seed: u32 = 0x9E3779B9,
+    pub row = 0,
+    pub pass: u32 = 0,
+    from: Vec,
+    at: Vec,
+    forward = Vec(),
+    right = Vec(),
+    up = Vec(),
+    half_width = 0,
+    half_height = 0,
+    focus = 0,
+    aperture = 35;
+
+    Tracer(&mut this) {
+        this.accumulated.Resize((WIDTH * HEIGHT * 3) as usize);
+        this.display.Resize((WIDTH * HEIGHT) as usize);
+        this.samples.Resize(HEIGHT as usize);
+
+        for value in 0..(ONE + 1) {
+            this.gamma.PushBack(Limit((Root((value * ONE) as u32) as i32 * 255) / ONE, 0, 255) as u8);
+        }
+
+        this.from = Vec(0, 1700, 6600);
+        this.at = Vec(0, 650, 0);
+        this.Restart();
+    }
+
+    pub fn Restart(&mut this) {
+        let back = Sub(&this.from, &this.at);
+        this.focus = Root((back.x * back.x + back.y * back.y + back.z * back.z) as u32) as i32;
+        this.forward = Normalize(Sub(&this.at, &this.from));
+        this.right = Normalize(Cross(&this.forward, Vec(0, ONE, 0)));
+        this.up = Cross(&this.right, &this.forward);
+        this.half_height = 330;
+        this.half_width = this.half_height * WIDTH / HEIGHT;
+
+        for i in 0..this.accumulated.Length() {
+            this.accumulated[i] = 0;
+        }
+
+        for i in 0..this.samples.Length() {
+            this.samples[i] = 0;
+        }
+
+        this.row = 0;
+        this.pass = 0;
+    }
+
+    pub fn Orbit(&mut this, direction: i32) {
+        let offset = Sub(&this.from, &this.at);
+        let x = Mul(offset.x, COS_STEP) - direction * Mul(offset.z, SIN_STEP);
+        let z = direction * Mul(offset.x, SIN_STEP) + Mul(offset.z, COS_STEP);
+        this.from = Vec(this.at.x + x, this.from.y, this.at.z + z);
+        this.Restart();
+    }
+
+    fn Random(&mut this) -> u32 {
+        this.seed ^= this.seed << 13;
+        this.seed ^= this.seed >> 17;
+        this.seed ^= this.seed << 5;
+        this.seed
+    }
+
+    fn Unit(&mut this) -> i32 {
+        (this.Random() >> 22) as i32
+    }
+
+    fn Signed(&mut this) -> i32 {
+        (this.Random() >> 21) as i32 - ONE
+    }
+
+    fn InSphere(&mut this) -> Vec {
+        loop {
+            let v = Vec(this.Signed(), this.Signed(), this.Signed());
+            let length = v.x * v.x + v.y * v.y + v.z * v.z;
+
+            if length < ONE * ONE && length > 4096 {
+                return v;
+            }
+        }
+    }
+
+    fn Sky(&this, direction: &Vec) -> Vec {
+        let t = Limit((direction.y + ONE) / 2, 0, ONE);
+        let warm = Vec(1060, 960, 860);
+        let deep = Vec(380, 600, 1040);
+        Add(Scale(&warm, ONE - t), Scale(&deep, t))
+    }
+
+    fn Radiance(&mut this, start: &Vec, heading: &Vec) -> Vec {
+        let mut origin = Vec(start.x, start.y, start.z);
+        let mut direction = Vec(heading.x, heading.y, heading.z);
+        let mut throughput = Vec(ONE, ONE, ONE);
+
+        for _ in 0..BOUNCES {
+            let mut nearest = FAR;
+            let mut hit: i32 = -1;
+
+            for i in 0..SPHERES {
+                let center = Vec(sphere_x[i], sphere_y[i], sphere_z[i]);
+                let offset = Sub(&origin, &center);
+
+                if offset.x > 30000 || offset.x < -30000 || offset.z > 30000 || offset.z < -30000 || offset.y > 30000 {
+                    continue;
+                }
+
+                let b = Dot(&offset, &direction);
+                let c = Dot(&offset, &offset) - Mul(sphere_radius[i], sphere_radius[i]);
+                let discriminant = Mul(b, b) - c;
+
+                if discriminant < 0 {
+                    continue;
+                }
+
+                let root = Root((discriminant << 10) as u32) as i32;
+                let mut t = -b - root;
+
+                if t < EPSILON {
+                    t = -b + root;
+                }
+
+                if t > EPSILON && t < nearest {
+                    nearest = t;
+                    hit = i as i32;
+                }
+            }
+
+            let mut ground = false;
+
+            if direction.y < -4 && origin.y > 0 {
+                let t = Div(origin.y, -direction.y);
+
+                if t > EPSILON && t < nearest && t < GROUND_LIMIT {
+                    nearest = t;
+                    hit = -1;
+                    ground = true;
+                }
+            }
+
+            if hit < 0 && !ground {
+                return Times(&throughput, this.Sky(&direction));
+            }
+
+            let point = Add(&origin, Scale(&direction, nearest));
+
+            if ground {
+                let checker = ((point.x >> 10) + (point.z >> 10)) & 1;
+                let mut albedo = if checker == 0 { Vec(820, 820, 800) } else { Vec(230, 260, 300) };
+                let haze = Limit((nearest - 6 * ONE) / 8, 0, ONE);
+
+                if haze > 0 {
+                    let sky = this.Sky(&direction);
+                    albedo = Add(Scale(&albedo, ONE - haze), Scale(&sky, Mul(haze, 700)));
+                }
+
+                throughput = Times(&throughput, &albedo);
+                let normal = Vec(0, ONE, 0);
+                direction = Normalize(Add(&normal, Normalize(this.InSphere())));
+                origin = Vec(point.x, 1, point.z);
+                continue;
+            }
+
+            let i = hit as usize;
+            let center = Vec(sphere_x[i], sphere_y[i], sphere_z[i]);
+            let radius = sphere_radius[i];
+            let outward = Normalize(Sub(&point, &center));
+            let surface = Add(&center, Scale(&outward, radius));
+            let mut normal = Vec(outward.x, outward.y, outward.z);
+            let mut front = true;
+
+            if Dot(&direction, &normal) > 0 {
+                normal = Vec(-normal.x, -normal.y, -normal.z);
+                front = false;
+            }
+
+            let kind = sphere_kind[i];
+            let color = Vec(sphere_red[i], sphere_green[i], sphere_blue[i]);
+
+            if kind == DIFFUSE {
+                throughput = Times(&throughput, &color);
+                direction = Normalize(Add(&normal, Normalize(this.InSphere())));
+            } else if kind == METAL {
+                throughput = Times(&throughput, &color);
+                let reflected = Sub(&direction, Scale(&normal, 2 * Dot(&direction, &normal)));
+                direction = Normalize(Add(&reflected, Scale(this.InSphere(), sphere_fuzz[i])));
+
+                if Dot(&direction, &normal) <= 0 {
+                    return Vec(0, 0, 0);
+                }
+            } else {
+                let ratio = if front { 683 } else { 1536 };
+                let cosine = Limit(-Dot(&direction, &normal), 0, ONE);
+                let sine2 = ONE - Mul(cosine, cosine);
+                let r0 = 41;
+                let rest = ONE - cosine;
+                let rest2 = Mul(rest, rest);
+                let schlick = r0 + Mul(ONE - r0, Mul(Mul(rest2, rest2), rest));
+
+                if Mul(Mul(ratio, ratio), sine2) > ONE || schlick > this.Unit() {
+                    direction = Normalize(Sub(&direction, Scale(&normal, 2 * Dot(&direction, &normal))));
+                } else {
+                    let perpendicular = Scale(Add(&direction, Scale(&normal, cosine)), ratio);
+                    let length2 = ONE - Dot(&perpendicular, &perpendicular);
+                    let parallel = Scale(&normal, -(Root((Limit(length2, 0, ONE) << 10) as u32) as i32));
+                    direction = Normalize(Add(&perpendicular, &parallel));
+                }
+            }
+
+            let side = if Dot(&direction, &normal) >= 0 { EPSILON } else { -EPSILON };
+            origin = Add(&surface, Scale(&normal, side));
+        }
+
+        Vec(0, 0, 0)
+    }
+
+    fn Sample(&mut this, x: i32, y: i32) -> Vec {
+        let sx = 2 * ((x * ONE + this.Unit()) / WIDTH) - ONE;
+        let sy = ONE - 2 * ((y * ONE + this.Unit()) / HEIGHT);
+        let towards = Add(Add(&this.forward, Scale(&this.right, Mul(sx, this.half_width))), Scale(&this.up, Mul(sy, this.half_height)));
+        let target = Add(&this.from, Scale(&towards, this.focus));
+        let mut lens_x = 0;
+        let mut lens_y = 0;
+
+        loop {
+            lens_x = this.Signed();
+            lens_y = this.Signed();
+
+            if lens_x * lens_x + lens_y * lens_y < ONE * ONE {
+                break;
+            }
+        }
+
+        let origin = Add(Add(&this.from, Scale(&this.right, Mul(lens_x, this.aperture))), Scale(&this.up, Mul(lens_y, this.aperture)));
+        let color = this.Radiance(&origin, Normalize(Sub(&target, &origin)));
+        Vec(Limit(color.x, 0, COLOR_LIMIT), Limit(color.y, 0, COLOR_LIMIT), Limit(color.z, 0, COLOR_LIMIT))
+    }
+
+    fn Pixel(&this, red: i32, green: i32, blue: i32, x: i32, y: i32) -> u16 {
+        let dither = bayer[(((y & 3) << 2) | (x & 3)) as usize];
+        let r = Limit((this.gamma[Limit(red, 0, ONE) as usize] as i32 + (dither >> 1)) >> 3, 0, 31);
+        let g = Limit((this.gamma[Limit(green, 0, ONE) as usize] as i32 + (dither >> 2)) >> 2, 0, 63);
+        let b = Limit((this.gamma[Limit(blue, 0, ONE) as usize] as i32 + (dither >> 1)) >> 3, 0, 31);
+        ((r << 11) | (g << 5) | b) as u16
+    }
+
+    fn Quick(&this, x: i32, y: i32) -> Vec {
+        let sx = 2 * (x * ONE / WIDTH) - ONE;
+        let sy = ONE - 2 * (y * ONE / HEIGHT);
+        let direction = Normalize(Add(Add(&this.forward, Scale(&this.right, Mul(sx, this.half_width))), Scale(&this.up, Mul(sy, this.half_height))));
+        let mut nearest = FAR;
+        let mut hit: i32 = -1;
+
+        for i in 0..SPHERES {
+            let offset = Sub(&this.from, Vec(sphere_x[i], sphere_y[i], sphere_z[i]));
+            let b = Dot(&offset, &direction);
+            let discriminant = Mul(b, b) - Dot(&offset, &offset) + Mul(sphere_radius[i], sphere_radius[i]);
+
+            if discriminant >= 0 {
+                let t = -b - Root((discriminant << 10) as u32) as i32;
+
+                if t > EPSILON && t < nearest {
+                    nearest = t;
+                    hit = i as i32;
+                }
+            }
+        }
+
+        let light = Normalize(Vec(-400, 900, 500));
+
+        if hit >= 0 {
+            let i = hit as usize;
+            let point = Add(&this.from, Scale(&direction, nearest));
+            let normal = Normalize(Sub(&point, Vec(sphere_x[i], sphere_y[i], sphere_z[i])));
+            let lit = 300 + Mul(Limit(Dot(&normal, &light), 0, ONE), 700);
+            let color = Vec(sphere_red[i], sphere_green[i], sphere_blue[i]);
+
+            if sphere_kind[i] == DIFFUSE {
+                return Scale(&color, lit);
+            }
+
+            let reflected = Sub(&direction, Scale(&normal, 2 * Dot(&direction, &normal)));
+            return Add(Scale(Times(&color, this.Sky(&reflected)), 700), Scale(&color, Mul(lit, 300)));
+        }
+
+        if direction.y < -4 {
+            let t = Div(this.from.y, -direction.y);
+
+            if t < GROUND_LIMIT {
+                let point = Add(&this.from, Scale(&direction, t));
+                let checker = ((point.x >> 10) + (point.z >> 10)) & 1;
+                return if checker == 0 { Vec(760, 760, 750) } else { Vec(210, 240, 280) };
+            }
+        }
+
+        this.Sky(&direction)
+    }
+
+    fn Preview(&mut this) {
+        let y = this.row;
+
+        for x in 0..(WIDTH / PREVIEW) {
+            let color = this.Quick(x * PREVIEW + PREVIEW / 2, y + PREVIEW / 2);
+
+            for dy in 0..PREVIEW {
+                if y + dy >= HEIGHT {
+                    break;
+                }
+
+                for dx in 0..PREVIEW {
+                    let px = x * PREVIEW + dx;
+                    this.display[((y + dy) * WIDTH + px) as usize] = this.Pixel(color.x, color.y, color.z, px, y + dy);
+                }
+            }
+        }
+
+        this.row += PREVIEW;
+
+        if this.row >= HEIGHT {
+            this.row = 0;
+            this.pass = 1;
+        }
+    }
+
+    fn Refine(&mut this) {
+        let y = this.row;
+        let base = (y * WIDTH) as usize;
+        this.samples[y as usize] += 1;
+        let count = this.samples[y as usize];
+
+        for x in 0..WIDTH {
+            let color = this.Sample(x, y);
+            let index = (base + x as usize) * 3;
+            this.accumulated[index] += color.x as u32;
+            this.accumulated[index + 1] += color.y as u32;
+            this.accumulated[index + 2] += color.z as u32;
+            let red = (this.accumulated[index] / count) as i32;
+            let green = (this.accumulated[index + 1] / count) as i32;
+            let blue = (this.accumulated[index + 2] / count) as i32;
+            this.display[base + x as usize] = this.Pixel(red, green, blue, x, y);
+        }
+
+        this.row += 1;
+
+        if this.row >= HEIGHT {
+            this.row = 0;
+            this.pass += 1;
+        }
+    }
+
+    pub fn Step(&mut this) {
+        if this.pass == 0 {
+            this.Preview();
+        } else {
+            this.Refine();
+        }
+    }
+
+    pub fn Present(&this, screen: &mut Screen) {
+        let words = unsafe { screen.pixels as *mut u32 };
+        let half = GRAPHICS_WIDTH as usize / 2;
+
+        for y in 0..HEIGHT {
+            let source = (y * WIDTH) as usize;
+            let upper = (y as usize) * 2 * half;
+            let lower = upper + half;
+
+            for x in 0..(WIDTH as usize) {
+                let pixel = this.display[source + x] as u32;
+                let pair = pixel | (pixel << 16);
+                unsafe {
+                    words[upper + x] = pair;
+                    words[lower + x] = pair;
+                }
+            }
+        }
+    }
+}
+
+fn ShowStatus(tracer: &Tracer, seconds: u32) {
+    let progress = if tracer.pass == 0 { "preview".ToString() } else { String::FromInteger(tracer.pass - 1) + " samples per pixel, row " + String::FromInteger(tracer.row as u32) };
+    Write("\x1B[1;1H\x1B[97m PATH TRACER  " + progress + "  " + String::FromInteger(seconds) + " s   arrows orbit   R restart   Q quit\x1B[K\x1B[0m");
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+
+    if !screen.Open(GRAPHICS_WITH_TEXT) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    let mut tracer = Tracer();
+    let mut input = Input();
+    let mut event = InputEvent();
+    let mut started = Instant::Now();
+    let mut shown = Instant::Now();
+    ShowStatus(&tracer, 0);
+
+    loop {
+        while input.Next(&mut event) {
+            let key = event.key;
+
+            if key == 'q' as u32 || key == 'Q' as u32 || key == 0x18 || key == KEY_ESCAPE {
+                screen.Close();
+                Write("\x1B[0m\x1B[2J\x1B[H");
+                return 0;
+            } else if key == 'r' as u32 || key == 'R' as u32 {
+                tracer.Restart();
+                started = Instant::Now();
+            } else if key == KEY_LEFT || key == KEY_RIGHT {
+                tracer.Orbit(if key == KEY_LEFT { -1 } else { 1 });
+                started = Instant::Now();
+            }
+        }
+
+        tracer.Step();
+
+        if shown.ElapsedMilliseconds() >= SHOW_MS || (tracer.pass == 1 && tracer.row == 0) {
+            shown = Instant::Now();
+            tracer.Present(&mut screen);
+            screen.Present();
+            ShowStatus(&tracer, (started.ElapsedMilliseconds() / 1000) as u32);
+        }
+    }
+}

@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir", "Common/Format.zir" : *]
+use std::file::*;
+use std::io::WriteLine;
+use Common::Format::PadRight;
+use Common::System::{ErrorMessage, FILE_NOT_FOUND};
 
 const NAME_COLUMN: usize = 32;
 
@@ -30,7 +33,7 @@ fn BaseName(path: &String) -> String {
     let mut start: usize = 0;
 
     for i in 0..path.Length() {
-        if path[i] == '/' && i + 1 < path.Length() {
+        if path[i] == b'/' && i + 1 < path.Length() {
             start = i + 1;
         }
     }
@@ -41,55 +44,55 @@ fn BaseName(path: &String) -> String {
 fn ListFile(path: &String) -> i32 {
     let mut file = File();
 
-    if let Result<(), IOError>::Err(error) = file.Open(path, FileMode::Read) {
-        WriteLine(ErrorMessage(error));
+    if let Err(error) = file.Open(path, FileMode::Read) {
+        WriteLine(ErrorMessage(&error));
         return 1;
     }
 
     let size = match file.Size() {
-        Result<usize, IOError>::Ok(size) => size,
-        Result<usize, IOError>::Err(error) => {
-            WriteLine(ErrorMessage(error));
+        Ok(size) => size,
+        Err(error) => {
+            WriteLine(ErrorMessage(&error));
             return 1;
         }
     };
 
     let name = match AbsolutePath(path) {
-        Result<String, IOError>::Ok(canonical) => BaseName(canonical),
-        Result<String, IOError>::Err(_) => String(path)
+        Ok(canonical) => canonical.FileName(),
+        Err(_) => path.Copy()
     };
 
-    WriteEntry(name, false, size);
+    WriteEntry(&name, false, size);
     0
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() > 2 {
         WriteLine("Usage: ls [path]");
         return 1;
     }
 
-    let path = if args.Length() == 2 { args[1] } else { ".".ToString() };
+    let path = if args.Length() == 2 { args[1].Copy() } else { ".".ToString() };
 
-    if FileExists(path) {
-        return ListFile(path);
+    if FileExists(&path) {
+        return ListFile(&path);
     }
 
-    if !FolderExists(path) {
+    if !FolderExists(&path) {
         WriteLine(ErrorMessage(FILE_NOT_FOUND));
         return 1;
     }
 
-    match ListFolder(path) {
-        Result<Vector<FolderEntry>, IOError>::Ok(entries) => {
+    match ListFolder(&path) {
+        Ok(entries) => {
             for entry in entries {
-                WriteEntry(entry.name, entry.kind == EntryKind::Folder, entry.size);
+                WriteEntry(&entry.name, entry.kind == EntryKind::Folder, entry.size);
             }
 
             0
         },
-        Result<Vector<FolderEntry>, IOError>::Err(error) => {
-            WriteLine(ErrorMessage(error));
+        Err(error) => {
+            WriteLine(ErrorMessage(&error));
             1
         }
     }

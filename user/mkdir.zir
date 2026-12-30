@@ -14,16 +14,18 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::file::CreateFolder;
+use std::io::WriteLine;
+use Common::System::ErrorMessage;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 2 {
         WriteLine("Usage: mkdir <path>");
         return 1;
     }
 
-    if let Result<(), IOError>::Err(error) = CreateFolder(args[1]) {
-        WriteLine(ErrorMessage(error));
+    if let Err(error) = CreateFolder(&args[1]) {
+        WriteLine(ErrorMessage(&error));
         return 1;
     }
 

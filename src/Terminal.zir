@@ -1,0 +1,233 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use src::Executable::ExecuteFile;
+use src::Memory::{Allocate, Free};
+use src::Process::*;
+use src::Volume::{FILE_KILLED, FILE_OK};
+
+const MAX_TERMINALS: u32 = 4;
+const TERMINAL_INPUT_SIZE: u32 = 1024;
+const TERMINAL_OUTPUT_SIZE: u32 = 8192;
+pub const TERMINAL_ENDED: u32 = 0xFFFFFFFF;
+const TERMINAL_INTERRUPT_KEY: u8 = b'\x03';
+
+struct TerminalState {
+    pub used: bool,
+    pub owner: u32,
+    pub input: *mut u8,
+    pub input_head: u32,
+    pub input_tail: u32,
+    pub output: *mut u8,
+    pub output_head: u32,
+    pub output_tail: u32
+}
+
+static mut terminal_states: [TerminalState; 4];
+
+pub fn ConsoleOf(id: u32) -> u32 {
+    unsafe { processes[GroupOf(id) as usize].console }
+}
+
+pub fn TerminalOwned(terminal: u32, caller: u32) -> bool {
+    unsafe { terminal >= 1 && terminal <= MAX_TERMINALS && terminal_states[(terminal - 1) as usize].used && terminal_states[(terminal - 1) as usize].owner == GroupOf(caller) }
+}
+
+pub fn TerminalLive(terminal: u32) -> bool {
+    unsafe { terminal >= 1 && terminal <= MAX_TERMINALS && terminal_states[(terminal - 1) as usize].used }
+}
+
+pub fn OpenTerminal(caller: u32) -> u32 {
+    for index in 0..MAX_TERMINALS {
+        let state = unsafe { &mut terminal_states[index as usize] };
+
+        if !state.used {
+            let memory = Allocate(TERMINAL_INPUT_SIZE + TERMINAL_OUTPUT_SIZE);
+
+            if memory == null {
+                return 0;
+            }
+
+            unsafe {
+                state.input = memory as *mut u8;
+                state.output = (memory as u32 + TERMINAL_INPUT_SIZE) as *mut u8;
+            }
+            state.used = true;
+            state.owner = GroupOf(caller);
+            (state.input_head, state.input_tail, state.output_head, state.output_tail) = (0, 0, 0, 0);
+            return index + 1;
+        }
+    }
+
+    0
+}
+
+fn TerminalMembers(terminal: u32) -> u32 {
+    let mut members: u32 = 0;
+
+    for id in FIRST_PROCESS..MAX_PROCESSES {
+        let process = unsafe { &processes[id as usize] };
+
+        if process.state != ProcessState::Free && process.state != ProcessState::Crashed && GroupOf(id) == id && process.console == terminal {
+            members |= 1u32 << id;
+        }
+    }
+
+    members
+}
+
+fn TerminalForeground(terminal: u32) -> u32 {
+    let mut foreground: u32 = 0;
+
+    for id in FIRST_PROCESS..MAX_PROCESSES {
+        let process = unsafe { &processes[id as usize] };
+
+        if process.state == ProcessState::Joining && process.console == terminal && process.child < MAX_PROCESSES {
+            foreground |= 1u32 << process.child;
+        }
+    }
+
+    foreground
+}
+
+fn EndProcesses(mask: u32) {
+    let mut id = FIRST_PROCESS;
+
+    while id < MAX_PROCESSES {
+        if unsafe { (mask & (1u32 << id)) != 0 && processes[id as usize].state != ProcessState::Free } {
+            EndGroup(id, FILE_KILLED, 0, false);
+        }
+
+        id += 1;
+    }
+}
+
+pub fn CloseTerminal(terminal: u32) {
+    if !TerminalLive(terminal) {
+        return;
+    }
+
+    EndProcesses(TerminalMembers(terminal));
+    let state = unsafe { &mut terminal_states[(terminal - 1) as usize] };
+    unsafe { Free(state.input as *mut u8); }
+    state.used = false;
+}
+
+pub fn CloseOwnedTerminals(owner: u32) {
+    for index in 0..MAX_TERMINALS {
+        if unsafe { terminal_states[index as usize].used && terminal_states[index as usize].owner == owner } {
+            CloseTerminal(index + 1);
+        }
+    }
+}
+
+pub fn TerminalHasInput(terminal: u32) -> bool {
+    unsafe { TerminalLive(terminal) && terminal_states[(terminal - 1) as usize].input_head != terminal_states[(terminal - 1) as usize].input_tail }
+}
+
+pub fn TerminalTakeInput(terminal: u32) -> u8 {
+    let state = unsafe { &mut terminal_states[(terminal - 1) as usize] };
+    let character = unsafe { state.input[state.input_tail as usize] };
+    state.input_tail = (state.input_tail + 1) & (TERMINAL_INPUT_SIZE - 1);
+    character
+}
+
+pub fn TerminalPutOutput(terminal: u32, data: *u8, count: u32) -> u32 {
+    if !TerminalLive(terminal) {
+        return count;
+    }
+
+    let state = unsafe { &mut terminal_states[(terminal - 1) as usize] };
+    let mut written: u32 = 0;
+
+    while written < count {
+        let next = (state.output_head + 1) & (TERMINAL_OUTPUT_SIZE - 1);
+
+        if next == state.output_tail {
+            break;
+        }
+
+        unsafe { state.output[state.output_head as usize] = data[written as usize]; }
+        state.output_head = next;
+        written += 1;
+    }
+
+    written
+}
+
+pub fn TerminalRead(terminal: u32, buffer: *mut u8, capacity: u32) -> u32 {
+    let state = unsafe { &mut terminal_states[(terminal - 1) as usize] };
+    let mut count: u32 = 0;
+
+    while count < capacity && state.output_tail != state.output_head {
+        unsafe { buffer[count as usize] = state.output[state.output_tail as usize]; }
+        state.output_tail = (state.output_tail + 1) & (TERMINAL_OUTPUT_SIZE - 1);
+        count += 1;
+    }
+
+    if count > 0 {
+        WakeWaitingProcesses();
+        WakeIdleCores();
+    } else if TerminalMembers(terminal) == 0 {
+        return TERMINAL_ENDED;
+    }
+
+    count
+}
+
+pub fn TerminalWrite(terminal: u32, data: *u8, count: u32) -> u32 {
+    let state = unsafe { &mut terminal_states[(terminal - 1) as usize] };
+    let mut written: u32 = 0;
+
+    while written < count {
+        let character = unsafe { data[written as usize] };
+        let foreground = if character == TERMINAL_INTERRUPT_KEY { TerminalForeground(terminal) } else { 0 };
+
+        if foreground != 0 {
+            EndProcesses(foreground);
+        } else {
+            let next = (state.input_head + 1) & (TERMINAL_INPUT_SIZE - 1);
+
+            if next == state.input_tail {
+                break;
+            }
+
+            unsafe { state.input[state.input_head as usize] = character; }
+            state.input_head = next;
+        }
+
+        written += 1;
+    }
+
+    WakeWaitingProcesses();
+    WakeIdleCores();
+    written
+}
+
+pub fn TerminalSpawn(caller: u32, terminal: u32, path: *u8, command_line: *u8, result: &mut u32) -> u32 {
+    let leader = GroupOf(caller);
+    let saved = unsafe { processes[leader as usize].console };
+    unsafe { processes[leader as usize].console = terminal; }
+    let mut child = NO_PROCESS;
+    let code = ExecuteFile(path, command_line, &mut child);
+    unsafe { processes[leader as usize].console = saved; }
+
+    if code == FILE_OK {
+        *result = child;
+    }
+
+    code
+}

@@ -1,0 +1,369 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use std::time::Instant;
+use Common::Arcade::{ARCADE_EXIT, ArcadeScreen, Pending, ReadKey, Sleep};
+
+const WIDTH: i32 = 10;
+const HEIGHT: i32 = 14;
+const BOARD_SIZE: usize = (WIDTH * HEIGHT) as usize;
+const PIECE_COUNT: u32 = 5;
+const PIECE_WIDTH: i32 = 3;
+const START_STEP_INTERVAL: u32 = 520;
+const MIN_STEP_INTERVAL: u32 = 160;
+const LEVEL_SPEEDUP: u32 = 40;
+const ROWS_PER_LEVEL: u32 = 5;
+const POLL_INTERVAL: u32 = 10;
+
+struct Piece {
+    pub size: usize,
+    pub cells: [i32; 5]
+}
+
+fn Shape(index: u32) -> Piece {
+    let mut piece: Piece = undefined;
+    piece.size = if index == 0 { 2 } else if index < 3 { 3 } else { 5 };
+    match index {
+        0 => { piece.cells = [0, 1, 0, 0, 0]; },
+        1 => { piece.cells = [0, 1, 2, 0, 0]; },
+        2 => { piece.cells = [0, 3, 4, 0, 0]; },
+        3 => { piece.cells = [0, 2, 3, 4, 5]; },
+        _ => { piece.cells = [1, 3, 4, 5, 7]; }
+    }
+    piece
+}
+
+fn CellOffset(cell: i32) -> (i32, i32) {
+    (cell % PIECE_WIDTH, cell / PIECE_WIDTH)
+}
+
+fn PieceName(index: u32) -> &str {
+    match index {
+        0 => "Domino",
+        1 => "Bar",
+        2 => "Corner",
+        3 => "Cup",
+        _ => "Cross"
+    }
+}
+
+fn BoardIndex(x: i32, y: i32) -> usize {
+    (y * WIDTH + x) as usize
+}
+
+enum GameState: u32 { Ready, Playing, Crashed }
+
+class Game {
+    board = [false; BOARD_SIZE],
+    piece: Piece = undefined,
+    x: i32 = undefined,
+    y: i32 = undefined,
+    next: u32 = undefined,
+    score: u32 = undefined,
+    rows: u32 = undefined,
+    hard_drop: i32 = undefined,
+    pub state = GameState::Ready;
+
+    Game(&mut this) {
+        this.Reset();
+    }
+
+    pub fn Reset(&mut this) {
+        for i in 0..BOARD_SIZE {
+            this.board[i] = false;
+        }
+
+        this.next = 0;
+        this.score = 0;
+        this.rows = 0;
+        this.hard_drop = -1;
+        this.state = GameState::Ready;
+        this.Spawn();
+    }
+
+    fn Fits(&this, piece: &Piece, x: i32, y: i32) -> bool {
+        for i in 0..piece.size {
+            let (dx, dy) = CellOffset(piece.cells[i]);
+            let (column, row) = (x + dx, y + dy);
+
+            if column < 0 || column >= WIDTH || row < 0 || row >= HEIGHT || this.board[BoardIndex(column, row)] {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    fn Level(&this) -> u32 {
+        1 + this.rows / ROWS_PER_LEVEL
+    }
+
+    pub fn StepInterval(&this) -> u32 {
+        let faster_levels = (START_STEP_INTERVAL - MIN_STEP_INTERVAL) / LEVEL_SPEEDUP;
+        let level = this.Level() - 1;
+        if level >= faster_levels { MIN_STEP_INTERVAL } else { START_STEP_INTERVAL - level * LEVEL_SPEEDUP }
+    }
+
+    fn Spawn(&mut this) {
+        this.piece = Shape(this.next);
+        this.next = (this.next + 1) % PIECE_COUNT;
+        (this.x, this.y) = (WIDTH / 2 - 1, 0);
+
+        if !this.Fits(&this.piece, this.x, this.y) {
+            this.state = GameState::Crashed;
+        }
+    }
+
+    fn Shift(&mut this, offset: i32) {
+        let x = this.x + offset;
+        if this.Fits(&this.piece, x, this.y) {
+            this.x = x;
+        }
+    }
+
+    fn Rotate(&mut this) {
+        let mut rotated: Piece = undefined;
+        rotated.size = this.piece.size;
+        rotated.cells = [0, 0, 0, 0, 0];
+        let mut right = 0;
+        let mut bottom = 0;
+
+        for i in 0..rotated.size {
+            let (x, y) = CellOffset(this.piece.cells[i]);
+            if x > right {
+                right = x;
+            }
+            if y > bottom {
+                bottom = y;
+            }
+        }
+
+        for i in 0..rotated.size {
+            let (x, y) = CellOffset(this.piece.cells[i]);
+            rotated.cells[i] = x * PIECE_WIDTH + bottom - y;
+        }
+
+        let centered_x = this.x + right / 2 - bottom / 2;
+        let centered_y = this.y + bottom / 2 - right / 2;
+        let last_y = HEIGHT - right - 1;
+        let y = if centered_y < 0 { 0 } else if centered_y > last_y { last_y } else { centered_y };
+        let offsets: [i32; 5] = [0, -1, 1, -2, 2];
+        for offset in offsets {
+            let x = centered_x + offset;
+            if this.Fits(&rotated, x, y) {
+                this.piece = rotated;
+                (this.x, this.y) = (x, y);
+                return;
+            }
+        }
+    }
+
+    fn SettleColumns(&mut this) {
+        for x in 0..WIDTH {
+            let mut source = HEIGHT - 1;
+            let mut target = HEIGHT - 1;
+
+            while source >= 0 {
+                if this.board[BoardIndex(x, source)] {
+                    this.board[BoardIndex(x, target)] = true;
+                    target -= 1;
+                }
+
+                source -= 1;
+            }
+
+            while target >= 0 {
+                this.board[BoardIndex(x, target)] = false;
+                target -= 1;
+            }
+        }
+    }
+
+    fn ClearRows(&mut this) {
+        let mut chain = 1u32;
+
+        loop {
+            let mut cleared = 0u32;
+            for y in 0..HEIGHT {
+                let mut full = true;
+                for x in 0..WIDTH {
+                    if !this.board[BoardIndex(x, y)] {
+                        full = false;
+                        break;
+                    }
+                }
+
+                if full {
+                    for x in 0..WIDTH {
+                        this.board[BoardIndex(x, y)] = false;
+                    }
+                    cleared += 1;
+                }
+            }
+
+            if cleared == 0 {
+                break;
+            }
+
+            this.rows += cleared;
+            this.score += cleared * chain * 100;
+            this.SettleColumns();
+            chain += 1;
+        }
+    }
+
+    fn Lock(&mut this) {
+        this.hard_drop = -1;
+        for i in 0..this.piece.size {
+            let (dx, dy) = CellOffset(this.piece.cells[i]);
+            this.board[BoardIndex(this.x + dx, this.y + dy)] = true;
+        }
+
+        this.ClearRows();
+        this.Spawn();
+    }
+
+    pub fn Drop(&mut this) {
+        if this.Fits(&this.piece, this.x, this.y + 1) {
+            this.y += 1;
+        } else {
+            this.Lock();
+        }
+    }
+
+    fn LandingRow(&this) -> i32 {
+        let mut landing = this.y;
+        while this.Fits(&this.piece, this.x, landing + 1) {
+            landing += 1;
+        }
+        landing
+    }
+
+    fn HardDrop(&mut this) {
+        let landing = this.LandingRow();
+        let distance = landing - this.y;
+        this.y = landing;
+        this.Lock();
+        this.hard_drop = distance;
+    }
+
+    pub fn Move(&mut this, key: u8) -> bool {
+        match key {
+            b'a' => this.Shift(-1),
+            b'd' => this.Shift(1),
+            b'w' => this.Rotate(),
+            b's' => this.Drop(),
+            b' ' => this.HardDrop(),
+            _ => return false
+        }
+
+        if this.state == GameState::Ready {
+            this.state = GameState::Playing;
+        }
+        true
+    }
+
+    pub fn Draw(&this, screen: &mut ArcadeScreen) {
+        let mut tiles: [u8; BOARD_SIZE] = undefined;
+        for i in 0..BOARD_SIZE {
+            tiles[i] = if this.board[i] { b'#' } else { b' ' };
+        }
+
+        if this.state != GameState::Crashed {
+            let landing = this.LandingRow();
+            for i in 0..this.piece.size {
+                let (dx, dy) = CellOffset(this.piece.cells[i]);
+                tiles[BoardIndex(this.x + dx, landing + dy)] = b'.';
+            }
+            for i in 0..this.piece.size {
+                let (dx, dy) = CellOffset(this.piece.cells[i]);
+                tiles[BoardIndex(this.x + dx, this.y + dy)] = b'+';
+            }
+        }
+
+        let score = "Score: " + String::FromInteger(this.score) + "  Rows: " + String::FromInteger(this.rows) + "  Next: " + PieceName(this.next) + "  Lv: " + String::FromInteger(this.Level());
+        let message = match this.state {
+            GameState::Ready => "Press a move key to start.",
+            GameState::Playing => "Fill rows to trigger falling columns.",
+            GameState::Crashed => "Game over. Press R to try again."
+        };
+        let status = if this.state == GameState::Playing && this.hard_drop >= 0 {
+            let unit = if this.hard_drop == 1 { " row." } else { " rows." };
+            "Hard drop: " + String::FromInteger(this.hard_drop) + unit
+        } else {
+            message.ToString()
+        };
+        screen.Draw("TETRIS", &score, &tiles, WIDTH as usize, HEIGHT as usize,
+                    "A/D move W turn S drop SPC hard drop R reset", &status);
+    }
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    if args.Length() != 1 {
+        WriteLine("Usage: tetris");
+        return 1;
+    }
+
+    let mut game = Game();
+    let mut screen = ArcadeScreen();
+    let mut escape: u32 = 0;
+    let mut last_step = Instant::Now();
+    game.Draw(&mut screen);
+
+    loop {
+        let mut redraw = false;
+        let fits = screen.Fits(WIDTH as usize, HEIGHT as usize);
+
+        if !fits || screen.paused || game.state != GameState::Playing || Pending() {
+            let raw_key = ReadKey(&mut escape);
+            let key = if raw_key >= b'A' && raw_key <= b'Z' { raw_key + (b'a' - b'A') } else { raw_key };
+
+            if key == ARCADE_EXIT {
+                screen.Close();
+                return 0;
+            }
+
+            if screen.HandleKey(key) {
+                last_step = Instant::Now();
+                redraw = true;
+            } else if !fits || screen.paused {
+                continue;
+            } else if key == b'r' {
+                game.Reset();
+                redraw = true;
+            } else if game.state != GameState::Crashed {
+                let starting = game.state == GameState::Ready;
+                redraw = game.Move(key);
+                if redraw && (starting || key == b's' || key == b' ') {
+                    last_step = Instant::Now();
+                }
+            }
+        }
+
+        if fits && !screen.paused && game.state == GameState::Playing && last_step.ElapsedMilliseconds() >= game.StepInterval() {
+            game.Drop();
+            last_step = Instant::Now();
+            redraw = true;
+        }
+
+        if redraw {
+            game.Draw(&mut screen);
+        }
+
+        Sleep(POLL_INTERVAL);
+    }
+}

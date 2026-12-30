@@ -14,9 +14,11 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::file::{FolderExists,  RemoveFile, RemoveFolder};
+use std::io::WriteLine;
+use Common::System::ErrorMessage;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 2 {
         WriteLine("Usage: rm <path>");
         return 1;
@@ -25,8 +27,8 @@ fn Main(args: &mut Vector<String>) -> i32 {
     let path = &args[1];
     let result = if FolderExists(path) { RemoveFolder(path) } else { RemoveFile(path) };
 
-    if let Result<(), IOError>::Err(error) = result {
-        WriteLine(ErrorMessage(error));
+    if let Err(error) = result {
+        WriteLine(ErrorMessage(&error));
         return 1;
     }
 

@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir", "Common/Format.zir" : *]
+use std::io::WriteLine;
+use Common::Format::Hexadecimal;
 
 const SYSTEM_DEBUG_READ: u32 = 34;
 
@@ -23,16 +24,18 @@ fn DebugRead(address: u32, length: u32) -> Vector<u8> {
     bytes.Resize(length as usize);
     let buffer = bytes.Data();
 
-    volatile asm : a7(SYSTEM_DEBUG_READ), a0(address), a1(buffer), a2(length) -> {
-        ecall
-    } : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_DEBUG_READ), a0(address), a1(buffer), a2(length) -> {
+            ecall
+        } : memory;
+    }
 
     bytes
 }
 
 const DUMP_LENGTH: u32 = 64;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 2 && args.Length() != 3 {
         WriteLine("Usage: dump <address> [length]");
         return 1;
@@ -40,7 +43,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
 
     let address_text = &args[1];
     let address_parsed = if address_text.StartsWith("0x") { address_text.SubString(2).ToUnsignedInteger(16) } else { address_text.ToUnsignedInteger(10) };
-    let mut length_parsed = Option<u32>::Some(DUMP_LENGTH);
+    let mut length_parsed = Some(DUMP_LENGTH);
 
     if args.Length() == 3 {
         let length_text = &args[2];
@@ -66,7 +69,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
             if i < count {
                 let value = bytes[i as usize];
                 text += Hexadecimal(value as u32, 2) + " ";
-                characters += if value >= ' ' as u8 && value <= '~' as u8 { value as i8 } else { '.' };
+                characters += if value >= b' ' && value <= b'~' { value as char } else { '.' };
             } else {
                 text += "   ";
             }

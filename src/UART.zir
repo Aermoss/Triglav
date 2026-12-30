@@ -14,34 +14,34 @@
  * limitations under the License.
  */
 
-#[include "src/Devices.zir" : *]
+use src::Devices::CLK_FREQ;
 
 const UART_RX_READY: u32 = 1;
 const UART_TX_BUSY: u32 = 2;
 
-struct UARTPort {
+pub struct UARTPort {
     pub data: u32,
     pub status: u32,
     pub divisor: u32
 }
 
-fn MakeUARTPort(data: u32, status: u32, divisor: u32) -> UARTPort {
+pub fn MakeUARTPort(data: u32, status: u32, divisor: u32) -> UARTPort {
     UARTPort { data: data, status: status, divisor: divisor }
 }
 
-fn UARTSetBaudRate(port: *UARTPort, baud: u32) {
-    volatile_write(port->divisor as *mut u32, CLK_FREQ / baud);
+pub fn UARTSetBaudRate(port: &UARTPort, baud: u32) {
+    unsafe { volatile_write(port.divisor as *mut u32, CLK_FREQ / baud); }
 }
 
-fn UARTHasByte(port: *UARTPort) -> bool {
-    (volatile_read(port->status as *u32) & UART_RX_READY) != 0
+pub fn UARTHasByte(port: &UARTPort) -> bool {
+    unsafe { (volatile_read(port.status as *u32) & UART_RX_READY) != 0 }
 }
 
-fn UARTRead(port: *UARTPort) -> u8 {
-    volatile_read(port->data as *u8)
+pub fn UARTRead(port: &UARTPort) -> u8 {
+    unsafe { volatile_read(port.data as *u8) }
 }
 
-fn UARTWrite(port: *UARTPort, value: u8) {
-    while (volatile_read(port->status as *u32) & UART_TX_BUSY) != 0 {}
-    volatile_write(port->data as *mut u8, value);
+pub fn UARTWrite(port: &UARTPort, value: u8) {
+    while unsafe { (volatile_read(port.status as *u32) & UART_TX_BUSY) != 0 } {}
+    unsafe { volatile_write(port.data as *mut u8, value); }
 }

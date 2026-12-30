@@ -49,8 +49,8 @@ toolchain: files/zirconc files/svarog-as files/svarog-ld files/svarog-ar files/s
 
 USER_PROGRAMS := $(patsubst user/%.zir,files/bin/%,$(wildcard user/*.zir))
 
-bin/%.s: user/%.zir $(wildcard user/Common/*.zir)
-	$(COMPILER) $< -o $@ -S -target svarog-unknown-triglav -I$(ZIRCON_PATH)/include
+bin/%.s: user/%.zir $(wildcard user/Common/*.zir user/Desk/*.zir)
+	$(COMPILER) $< -o $@ -S -target svarog-unknown-triglav -I$(ZIRCON_PATH)/include -Iuser
 
 bin/%.o: bin/%.s
 	$(ASSEMBLER) $< -o $@
@@ -69,7 +69,7 @@ bin/Card.img: $(IMAGER) $(USER_PROGRAMS) $(wildcard files/* files/*/* files/*/*/
 build: bin/Triglav.bin
 
 emulate: bin/Triglav.bin bin/Card.img
-	$(EMULATOR) $(SVAROG_PATH)/boot.hex --flash=bin/Triglav.bin --sd=bin/Card.img --quiet
+	$(EMULATOR) $(SVAROG_PATH)/boot.hex --flash=bin/Triglav.bin --sd=bin/Card.img --quiet --display
 
 clean:
 	del /Q files\zirconc files\svarog-as files\svarog-ld files\svarog-ar files\svarog-objdump files\svarog-nm files\svarog-strings files\bin\* src\Kernel.s bin\*

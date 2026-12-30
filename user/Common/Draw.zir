@@ -1,0 +1,717 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Font::{FONT_HEIGHT, FONT_WIDTH, GlyphRow};
+use Common::UIFont::*;
+
+const KEY_COLOR: u32 = 0xF81F;
+pub const MIX_FULL: i32 = 32;
+
+pub static bayer: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+pub fn Min(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+pub fn Max(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+pub fn Clamp(value: i32, low: i32, high: i32) -> i32 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+pub fn SquareRoot(value: i32) -> i32 {
+    if value <= 0 {
+        return 0;
+    }
+
+    let mut root = 0;
+    let mut bit = 1 << 30;
+
+    while bit > value {
+        bit >>= 2;
+    }
+
+    let mut rest = value;
+
+    while bit != 0 {
+        if rest >= root + bit {
+            rest -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+
+        bit >>= 2;
+    }
+
+    root
+}
+
+pub fn Color(red: u32, green: u32, blue: u32) -> u32 {
+    ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
+}
+
+pub fn Hex(value: u32) -> u32 {
+    Color((value >> 16) & 255, (value >> 8) & 255, value & 255)
+}
+
+pub fn Scale(color: u32, factor: u32) -> u32 {
+    ((((color & 0xF81F) * factor) >> 5) & 0xF81F) | ((((color & 0x07E0) * factor) >> 5) & 0x07E0)
+}
+
+pub fn Mix(a: u32, b: u32, amount: i32) -> u32 {
+    Scale(a, (MIX_FULL - amount) as u32) + Scale(b, amount as u32)
+}
+
+fn Half(a: u32, b: u32) -> u32 {
+    ((a & 0xF7DE) >> 1) + ((b & 0xF7DE) >> 1)
+}
+
+pub fn CornerInset(radius: i32, row: i32) -> i32 {
+    let distance = 2 * radius - 2 * row - 1;
+    radius - (SquareRoot(4 * radius * radius - distance * distance) + 1) / 2
+}
+
+fn FaceFirst(face: u32) -> u32 {
+    if face == FACE_CLOCK { FACE_CLOCK_FIRST } else { FACE_REGULAR_FIRST }
+}
+
+fn FaceLast(face: u32) -> u32 {
+    if face == FACE_CLOCK { FACE_CLOCK_LAST } else { FACE_REGULAR_LAST }
+}
+
+fn FaceInfo(face: u32) -> *u8 {
+    match face {
+        FACE_BOLD => &face_bold_info[0] as *u8,
+        FACE_CLOCK => &face_clock_info[0] as *u8,
+        FACE_LARGE => &face_large_info[0] as *u8,
+        _ => &face_regular_info[0] as *u8
+    }
+}
+
+fn FaceOffsets(face: u32) -> *u16 {
+    match face {
+        FACE_BOLD => &face_bold_offsets[0] as *u16,
+        FACE_CLOCK => &face_clock_offsets[0] as *u16,
+        FACE_LARGE => &face_large_offsets[0] as *u16,
+        _ => &face_regular_offsets[0] as *u16
+    }
+}
+
+fn FacePixels(face: u32) -> *u8 {
+    match face {
+        FACE_BOLD => &face_bold_pixels[0] as *u8,
+        FACE_CLOCK => &face_clock_pixels[0] as *u8,
+        FACE_LARGE => &face_large_pixels[0] as *u8,
+        _ => &face_regular_pixels[0] as *u8
+    }
+}
+
+pub fn FaceAdvance(face: u32, character: u32) -> i32 {
+    if character < FaceFirst(face) || character > FaceLast(face) {
+        return 4;
+    }
+
+    unsafe { FaceInfo(face)[(character - FaceFirst(face)) as usize * FACE_INFO] as i32 }
+}
+
+pub fn FaceWidth(face: u32, text: &str, count: i32) -> i32 {
+    let mut width = 0;
+    let mut i = 0;
+
+    while i < count && i < text.Length() as i32 {
+        width += FaceAdvance(face, text[i as usize] as u32);
+        i += 1;
+    }
+
+    width
+}
+
+pub fn TextWidth(text: &str) -> i32 {
+    FaceWidth(FACE_REGULAR, text, 0x7FFFFFFF)
+}
+
+pub fn BoldTextWidth(text: &str) -> i32 {
+    FaceWidth(FACE_BOLD, text, 0x7FFFFFFF)
+}
+
+pub fn LargeTextWidth(text: &str) -> i32 {
+    FaceWidth(FACE_LARGE, text, 0x7FFFFFFF)
+}
+
+pub fn TextCountWidth(text: &str, count: i32) -> i32 {
+    FaceWidth(FACE_REGULAR, text, count)
+}
+
+pub class Rect {
+    pub x = 0,
+    pub y = 0,
+    pub width = 0,
+    pub height = 0;
+
+    pub fn Right(&this) -> i32 {
+        this.x + this.width
+    }
+
+    pub fn Bottom(&this) -> i32 {
+        this.y + this.height
+    }
+
+    pub fn Empty(&this) -> bool {
+        this.width <= 0 || this.height <= 0
+    }
+
+    pub fn Contains(&this, x: i32, y: i32) -> bool {
+        x >= this.x && y >= this.y && x < this.x + this.width && y < this.y + this.height
+    }
+
+    pub fn Overlaps(&this, other: &Rect) -> bool {
+        !this.Empty() && !other.Empty() && this.x < other.Right() && other.x < this.Right() && this.y < other.Bottom() && other.y < this.Bottom()
+    }
+
+    pub fn Intersect(&this, other: &Rect) -> Rect {
+        let left = Max(this.x, other.x);
+        let top = Max(this.y, other.y);
+        let right = Min(this.Right(), other.Right());
+        let bottom = Min(this.Bottom(), other.Bottom());
+        MakeRect(left, top, Max(right - left, 0), Max(bottom - top, 0))
+    }
+
+    pub fn Union(&this, other: &Rect) -> Rect {
+        if this.Empty() {
+            return MakeRect(other.x, other.y, other.width, other.height);
+        }
+
+        if other.Empty() {
+            return MakeRect(this.x, this.y, this.width, this.height);
+        }
+
+        let left = Min(this.x, other.x);
+        let top = Min(this.y, other.y);
+        MakeRect(left, top, Max(this.Right(), other.Right()) - left, Max(this.Bottom(), other.Bottom()) - top)
+    }
+
+    pub fn Moved(&this, dx: i32, dy: i32) -> Rect {
+        MakeRect(this.x + dx, this.y + dy, this.width, this.height)
+    }
+
+    pub fn Grown(&this, amount: i32) -> Rect {
+        MakeRect(this.x - amount, this.y - amount, this.width + 2 * amount, this.height + 2 * amount)
+    }
+
+    pub fn Area(&this) -> i32 {
+        if this.Empty() { 0 } else { this.width * this.height }
+    }
+}
+
+pub fn MakeRect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    let mut rect = Rect();
+    (rect.x, rect.y, rect.width, rect.height) = (x, y, width, height);
+    rect
+}
+
+pub class Surface {
+    pub pixels: *mut u16 = null,
+    pub width = 0,
+    pub height = 0,
+    pub stride = 0,
+    pub clip = Rect(),
+    store = Vector<u16>();
+
+    pub fn Attach(&mut this, pixels: *mut u16, width: i32, height: i32, stride: i32) {
+        this.pixels = pixels;
+        (this.width, this.height, this.stride) = (width, height, stride);
+        this.ResetClip();
+    }
+
+    pub fn Allocate(&mut this, width: i32, height: i32) {
+        this.store.Resize((Max(width, 1) * Max(height, 1)) as usize);
+        this.Attach(this.store.Data(), width, height, width);
+    }
+
+    pub fn Release(&mut this) {
+        this.store = Vector<u16>();
+        this.pixels = null;
+        (this.width, this.height, this.stride) = (0, 0, 0);
+        this.ResetClip();
+    }
+
+    pub fn Bounds(&this) -> Rect {
+        MakeRect(0, 0, this.width, this.height)
+    }
+
+    pub fn ResetClip(&mut this) {
+        this.clip = MakeRect(0, 0, this.width, this.height);
+    }
+
+    pub fn SetClip(&mut this, rect: &Rect) {
+        this.clip = rect.Intersect(MakeRect(0, 0, this.width, this.height));
+    }
+
+    pub fn At(&this, x: i32, y: i32) -> *mut u16 {
+        let mut pixel = this.pixels;
+        pixel += (y * this.stride + x) as usize;
+        pixel
+    }
+
+    fn Clipped(&this, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
+        (Max(x, this.clip.x), Max(y, this.clip.y), Min(x + width, this.clip.Right()), Min(y + height, this.clip.Bottom()))
+    }
+
+    pub fn Pixel(&mut this, x: i32, y: i32, color: u32) {
+        if this.clip.Contains(x, y) {
+            unsafe { this.At(x, y)[0] = color as u16; }
+        }
+    }
+
+    pub fn BlendPixel(&mut this, x: i32, y: i32, color: u32) {
+        if this.clip.Contains(x, y) {
+            let pixel = this.At(x, y);
+            unsafe { pixel[0] = Half(pixel[0] as u32, color) as u16; }
+        }
+    }
+
+    pub fn Fill(&mut this, x: i32, y: i32, width: i32, height: i32, color: u32) {
+        let (left, top, right, bottom) = this.Clipped(x, y, width, height);
+
+        if left >= right || top >= bottom {
+            return;
+        }
+
+        let value = color as u16;
+        let pair = (color & 0xFFFF) | ((color & 0xFFFF) << 16);
+
+        for row in top..bottom {
+            let mut pixel = this.At(left, row);
+            let mut remaining = right - left;
+
+            if ((pixel as usize) & 2) != 0 {
+                unsafe { pixel[0] = value; }
+                pixel += 1;
+                remaining -= 1;
+            }
+
+            let mut words = unsafe { pixel as *mut u32 };
+
+            while remaining >= 8 {
+                unsafe {
+                    words[0] = pair;
+                    words[1] = pair;
+                    words[2] = pair;
+                    words[3] = pair;
+                }
+                words += 4;
+                remaining -= 8;
+            }
+
+            while remaining >= 2 {
+                unsafe { words[0] = pair; }
+                words += 1;
+                remaining -= 2;
+            }
+
+            if remaining > 0 {
+                unsafe { (words as *mut u16)[0] = value; }
+            }
+        }
+    }
+
+    pub fn FillRect(&mut this, rect: &Rect, color: u32) {
+        this.Fill(rect.x, rect.y, rect.width, rect.height, color);
+    }
+
+    pub fn Tint(&mut this, x: i32, y: i32, width: i32, height: i32, color: u32, amount: i32) {
+        let (left, top, right, bottom) = this.Clipped(x, y, width, height);
+
+        if left >= right || top >= bottom {
+            return;
+        }
+
+        for row in top..bottom {
+            let mut pixel = this.At(left, row);
+            let mut count = right - left;
+            let keep = (MIX_FULL - amount) as u32;
+            let add = Scale(color, amount as u32);
+
+            while count > 0 {
+                let value = unsafe { pixel[0] as u32 };
+                unsafe { pixel[0] = ((((((value & 0xF81F) * keep) >> 5) & 0xF81F) | ((((value & 0x07E0) * keep) >> 5) & 0x07E0)) + add) as u16; }
+                pixel += 1;
+                count -= 1;
+            }
+        }
+    }
+
+    pub fn Frame(&mut this, x: i32, y: i32, width: i32, height: i32, color: u32) {
+        this.Fill(x, y, width, 1, color);
+        this.Fill(x, y + height - 1, width, 1, color);
+        this.Fill(x, y + 1, 1, height - 2, color);
+        this.Fill(x + width - 1, y + 1, 1, height - 2, color);
+    }
+
+    pub fn RoundedFill(&mut this, x: i32, y: i32, width: i32, height: i32, radius: i32, color: u32) {
+        let corner = Min(radius, Min(width, height) / 2);
+
+        for row in 0..corner {
+            let inset = CornerInset(corner, row);
+            this.Fill(x + inset, y + row, width - 2 * inset, 1, color);
+            this.Fill(x + inset, y + height - 1 - row, width - 2 * inset, 1, color);
+
+            if inset > 0 {
+                this.BlendPixel(x + inset - 1, y + row, color);
+                this.BlendPixel(x + width - inset, y + row, color);
+                this.BlendPixel(x + inset - 1, y + height - 1 - row, color);
+                this.BlendPixel(x + width - inset, y + height - 1 - row, color);
+            }
+        }
+
+        this.Fill(x, y + corner, width, height - 2 * corner, color);
+    }
+
+    pub fn RoundedTint(&mut this, x: i32, y: i32, width: i32, height: i32, radius: i32, color: u32, amount: i32) {
+        let corner = Min(radius, Min(width, height) / 2);
+
+        for row in 0..corner {
+            let inset = CornerInset(corner, row);
+            this.Tint(x + inset, y + row, width - 2 * inset, 1, color, amount);
+            this.Tint(x + inset, y + height - 1 - row, width - 2 * inset, 1, color, amount);
+        }
+
+        this.Tint(x, y + corner, width, height - 2 * corner, color, amount);
+    }
+
+    pub fn RoundedGradient(&mut this, x: i32, y: i32, width: i32, height: i32, radius: i32, top: u32, bottom: u32) {
+        let corner = Min(radius, Min(width, height) / 2);
+        let span = Max(height - 1, 1);
+
+        for row in 0..height {
+            let inset = if row < corner { CornerInset(corner, row) } else if row >= height - corner { CornerInset(corner, height - 1 - row) } else { 0 };
+            let color = Color(Channel(top >> 16, bottom >> 16, row, span) as u32, Channel(top >> 8, bottom >> 8, row, span) as u32, Channel(top, bottom, row, span) as u32);
+            this.Fill(x + inset, y + row, width - 2 * inset, 1, color);
+
+            if inset > 0 {
+                this.BlendPixel(x + inset - 1, y + row, color);
+                this.BlendPixel(x + width - inset, y + row, color);
+            }
+        }
+    }
+
+    pub fn RoundedBox(&mut this, x: i32, y: i32, width: i32, height: i32, radius: i32, face: u32, border: u32) {
+        this.RoundedFill(x, y, width, height, radius, border);
+        this.RoundedFill(x + 1, y + 1, width - 2, height - 2, Max(radius - 1, 0), face);
+    }
+
+    pub fn Disc(&mut this, center_x: i32, center_y: i32, radius: i32, color: u32) {
+        let mut dy = -radius;
+
+        while dy <= radius {
+            let half = (SquareRoot(4 * radius * radius - 4 * dy * dy) + 1) / 2;
+            this.Fill(center_x - half, center_y + dy, 2 * half + 1, 1, color);
+            this.BlendPixel(center_x - half - 1, center_y + dy, color);
+            this.BlendPixel(center_x + half + 1, center_y + dy, color);
+            dy += 1;
+        }
+    }
+
+    pub fn Line(&mut this, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+        let dx = if x1 > x0 { x1 - x0 } else { x0 - x1 };
+        let dy = if y1 > y0 { y0 - y1 } else { y1 - y0 };
+        let step_x = if x0 < x1 { 1 } else { -1 };
+        let step_y = if y0 < y1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+
+        loop {
+            this.Pixel(x, y, color);
+
+            if x == x1 && y == y1 {
+                break;
+            }
+
+            let twice = 2 * error;
+
+            if twice >= dy {
+                error += dy;
+                x += step_x;
+            }
+
+            if twice <= dx {
+                error += dx;
+                y += step_y;
+            }
+        }
+    }
+
+    pub fn Gradient(&mut this, x: i32, y: i32, width: i32, height: i32, top: u32, bottom: u32) {
+        let (left, upper, right, lower) = this.Clipped(x, y, width, height);
+
+        if left >= right || upper >= lower {
+            return;
+        }
+
+        let span = Max(height - 1, 1);
+
+        for row in upper..lower {
+            let position = row - y;
+            let red = Channel(top >> 16, bottom >> 16, position, span);
+            let green = Channel(top >> 8, bottom >> 8, position, span);
+            let blue = Channel(top, bottom, position, span);
+            let mut pixel = this.At(left, row);
+
+            for column in left..right {
+                let threshold = bayer[(((row & 3) << 2) | (column & 3)) as usize] as i32;
+                let r = Min((red + (threshold >> 1)) >> 3, 31);
+                let g = Min((green + (threshold >> 2)) >> 2, 63);
+                let b = Min((blue + (threshold >> 1)) >> 3, 31);
+                unsafe { pixel[0] = ((r << 11) | (g << 5) | b) as u16; }
+                pixel += 1;
+            }
+        }
+    }
+
+    pub fn Glyph(&mut this, x: i32, y: i32, character: u32, color: u32) {
+        if x >= this.clip.Right() || y >= this.clip.Bottom() || x + FONT_WIDTH <= this.clip.x || y + FONT_HEIGHT <= this.clip.y {
+            return;
+        }
+
+        let value = color as u16;
+
+        if x >= this.clip.x && y >= this.clip.y && x + FONT_WIDTH <= this.clip.Right() && y + FONT_HEIGHT <= this.clip.Bottom() {
+            let mut line = this.At(x, y);
+            let step = this.stride as usize;
+
+            for row in 0..FONT_HEIGHT {
+                let bits = GlyphRow(character, row);
+
+                if bits != 0 {
+                    if (bits & 0x80) != 0 { unsafe { line[0] = value; } }
+                    if (bits & 0x40) != 0 { unsafe { line[1] = value; } }
+                    if (bits & 0x20) != 0 { unsafe { line[2] = value; } }
+                    if (bits & 0x10) != 0 { unsafe { line[3] = value; } }
+                    if (bits & 0x08) != 0 { unsafe { line[4] = value; } }
+                    if (bits & 0x04) != 0 { unsafe { line[5] = value; } }
+                    if (bits & 0x02) != 0 { unsafe { line[6] = value; } }
+                    if (bits & 0x01) != 0 { unsafe { line[7] = value; } }
+                }
+
+                line += step;
+            }
+
+            return;
+        }
+
+        for row in 0..FONT_HEIGHT {
+            let bits = GlyphRow(character, row);
+
+            if bits == 0 {
+                continue;
+            }
+
+            for column in 0..FONT_WIDTH {
+                if (bits & (0x80u32 >> column as u32)) != 0 {
+                    this.Pixel(x + column, y + row, color);
+                }
+            }
+        }
+    }
+
+    pub fn FaceText(&mut this, face: u32, x: i32, y: i32, text: &str, count: i32, color: u32) -> i32 {
+        let info = FaceInfo(face);
+        let offsets = FaceOffsets(face);
+        let pixels = FacePixels(face);
+        let first = FaceFirst(face);
+        let last = FaceLast(face);
+        let value = color as u16;
+        let mut left = x;
+        let mut i = 0;
+
+        while i < count && i < text.Length() as i32 {
+            let character = text[i as usize] as u32;
+            i += 1;
+
+            if character < first || character > last {
+                left += 4;
+                continue;
+            }
+
+            if left >= this.clip.Right() {
+                return left;
+            }
+
+            let index = (character - first) as usize;
+            let base = index * FACE_INFO;
+            let glyph_x = unsafe { left + info[base + 1] as i32 - FACE_BIAS };
+            let glyph_y = unsafe { y + info[base + 2] as i32 - FACE_BIAS };
+            let width = unsafe { info[base + 3] as i32 };
+            let height = unsafe { info[base + 4] as i32 };
+            let mut nibble = unsafe { (offsets[index] as usize) * 2 };
+            unsafe { left += info[base] as i32; }
+
+            if glyph_x + width <= this.clip.x || glyph_y >= this.clip.Bottom() || glyph_y + height <= this.clip.y {
+                continue;
+            }
+
+            for row in 0..height {
+                let py = glyph_y + row;
+
+                if py < this.clip.y || py >= this.clip.Bottom() {
+                    nibble += width as usize;
+                    continue;
+                }
+
+                let line = this.At(0, py);
+
+                for column in 0..width {
+                    let packed = unsafe { pixels[nibble >> 1] as u32 };
+                    let alpha = if (nibble & 1) == 0 { packed >> 4 } else { packed & 15 };
+                    let px = glyph_x + column;
+                    nibble += 1;
+
+                    if alpha != 0 && px >= this.clip.x && px < this.clip.Right() {
+                        if alpha == 15 {
+                            unsafe { line[px as usize] = value; }
+                        } else {
+                            unsafe { line[px as usize] = Mix(line[px as usize] as u32, color, face_amounts[alpha as usize] as i32) as u16; }
+                        }
+                    }
+                }
+            }
+        }
+
+        left
+    }
+
+    pub fn TextCount(&mut this, x: i32, y: i32, text: &str, count: i32, color: u32) -> i32 {
+        this.FaceText(FACE_REGULAR, x, y, text, count, color)
+    }
+
+    pub fn Text(&mut this, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        this.FaceText(FACE_REGULAR, x, y, text, 0x7FFFFFFF, color)
+    }
+
+    pub fn BoldText(&mut this, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        this.FaceText(FACE_BOLD, x, y, text, 0x7FFFFFFF, color)
+    }
+
+    pub fn LargeText(&mut this, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        this.FaceText(FACE_LARGE, x, y, text, 0x7FFFFFFF, color)
+    }
+
+    pub fn MonoText(&mut this, x: i32, y: i32, text: &[u8], count: i32, color: u32) {
+        let mut left = x;
+        let mut i = 0;
+
+        while i < count && i < text.Length() as i32 && left < this.clip.Right() {
+            this.Glyph(left, y, text[i as usize] as u32, color);
+            left += FONT_WIDTH;
+            i += 1;
+        }
+    }
+
+    pub fn Blit(&mut this, source: &Surface, source_x: i32, source_y: i32, width: i32, height: i32, x: i32, y: i32) {
+        let (mut left, mut top, mut right, mut bottom) = this.Clipped(x, y, width, height);
+        left = Max(left, x - source_x);
+        top = Max(top, y - source_y);
+        right = Min(right, x - source_x + source.width);
+        bottom = Min(bottom, y - source_y + source.height);
+
+        if left >= right || top >= bottom {
+            return;
+        }
+
+        for row in top..bottom {
+            let mut target = this.At(left, row);
+            let mut from = source.At(source_x + left - x, source_y + row - y);
+            let mut count = right - left;
+
+            if (((target as usize) ^ (from as usize)) & 2) == 0 {
+                if ((target as usize) & 2) != 0 {
+                    unsafe { target[0] = from[0]; }
+                    target += 1;
+                    from += 1;
+                    count -= 1;
+                }
+
+                let mut words = unsafe { target as *mut u32 };
+                let mut sources = unsafe { from as *mut u32 };
+
+                while count >= 16 {
+                    unsafe {
+                        words[0] = sources[0];
+                        words[1] = sources[1];
+                        words[2] = sources[2];
+                        words[3] = sources[3];
+                        words[4] = sources[4];
+                        words[5] = sources[5];
+                        words[6] = sources[6];
+                        words[7] = sources[7];
+                    }
+                    words += 8;
+                    sources += 8;
+                    count -= 16;
+                }
+
+                while count >= 2 {
+                    unsafe { words[0] = sources[0]; }
+                    words += 1;
+                    sources += 1;
+                    count -= 2;
+                }
+
+                unsafe {
+                    target = words as *mut u16;
+                    from = sources as *mut u16;
+                }
+            }
+
+            while count > 0 {
+                unsafe { target[0] = from[0]; }
+                target += 1;
+                from += 1;
+                count -= 1;
+            }
+        }
+    }
+
+    pub fn BlitKeyed(&mut this, source: &Surface, x: i32, y: i32) {
+        let (left, top, right, bottom) = this.Clipped(x, y, source.width, source.height);
+
+        for row in top..bottom {
+            let mut target = this.At(left, row);
+            let mut from = source.At(left - x, row - y);
+            let mut count = right - left;
+
+            while count > 0 {
+                let value = unsafe { from[0] };
+
+                if value as u32 != KEY_COLOR {
+                    unsafe { target[0] = value; }
+                }
+
+                target += 1;
+                from += 1;
+                count -= 1;
+            }
+        }
+    }
+}
+
+pub fn Channel(top: u32, bottom: u32, position: i32, span: i32) -> i32 {
+    let (a, b) = ((top & 255) as i32, (bottom & 255) as i32);
+    a + (b - a) * position / span
+}

@@ -1,0 +1,309 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use std::time::{Instant, TriglavUptimeMilliseconds};
+use Common::Arcade::{ARCADE_EXIT, ArcadeScreen, Pending, ReadKey, Sleep};
+
+const POLL_INTERVAL: u32 = 10;
+const START_STEP_INTERVAL: u32 = 320;
+const MIN_STEP_INTERVAL: u32 = 128;
+const LEVEL_SPEEDUP: u32 = 24;
+const PULSES_PER_LEVEL: u32 = 3;
+const BONUS_DURATION: u32 = 24;
+const BONUS_POINTS: u32 = 3;
+
+const WIDTH: i32 = 24;
+const HEIGHT: i32 = 12;
+const CELL_COUNT: usize = (WIDTH * HEIGHT) as usize;
+const START_LENGTH: usize = 3;
+const START_HEAD: i32 = 5 * WIDTH + 6;
+
+const UP: i32 = -WIDTH;
+const DOWN: i32 = WIDTH;
+const LEFT: i32 = -1;
+const RIGHT: i32 = 1;
+
+fn DirectionKey(key: u8) -> i32 {
+    match key {
+        b'w' | b'W' => UP,
+        b's' | b'S' => DOWN,
+        b'a' | b'A' => LEFT,
+        b'd' | b'D' => RIGHT,
+        _ => 0
+    }
+}
+
+enum GameState: u32 { Ready, Playing, Crashed, Won }
+
+class Game {
+    body: [i32; CELL_COUNT] = undefined,
+    length: usize = undefined,
+    pulse: i32 = undefined,
+    bonus: i32 = undefined,
+    bonus_steps: u32 = undefined,
+    score: u32 = undefined,
+    direction: i32 = undefined,
+    turn: i32 = undefined,
+    flip_ready = false,
+    pub state = GameState::Ready;
+
+    Game(&mut this) {
+        this.Reset();
+    }
+
+    pub fn Reset(&mut this) {
+        for i in 0..START_LENGTH {
+            this.body[i] = START_HEAD - i as i32;
+        }
+
+        this.length = START_LENGTH;
+        this.pulse = START_HEAD + 3;
+        this.bonus = 0;
+        this.bonus_steps = 0;
+        this.score = 0;
+        this.direction = RIGHT;
+        this.turn = RIGHT;
+        this.flip_ready = true;
+        this.state = GameState::Ready;
+    }
+
+    fn Reverse(&mut this) {
+        for i in 0..(this.length / 2) {
+            let opposite = this.length - 1 - i;
+            let cell = this.body[i];
+            this.body[i] = this.body[opposite];
+            this.body[opposite] = cell;
+        }
+
+        this.direction = this.body[0] - this.body[1];
+        this.turn = this.direction;
+    }
+
+    pub fn Steer(&mut this, direction: i32) {
+        if this.state == GameState::Ready {
+            if direction == -this.direction {
+                this.Reverse();
+            }
+
+            this.state = GameState::Playing;
+        }
+
+        if this.state == GameState::Playing && direction != -this.direction {
+            this.turn = direction;
+        }
+    }
+
+    pub fn Flip(&mut this) -> bool {
+        if this.state != GameState::Playing || !this.flip_ready {
+            return false;
+        }
+
+        this.Reverse();
+        this.flip_ready = false;
+        true
+    }
+
+    fn Level(&this) -> u32 {
+        1 + (this.length - START_LENGTH) as u32 / PULSES_PER_LEVEL
+    }
+
+    pub fn StepInterval(&this) -> u32 {
+        let speedup = (this.Level() - 1) * LEVEL_SPEEDUP;
+        if speedup >= START_STEP_INTERVAL - MIN_STEP_INTERVAL { MIN_STEP_INTERVAL } else { START_STEP_INTERVAL - speedup }
+    }
+
+    fn FreeCell(&this, reserved: i32) -> i32 {
+        let mut occupied = [false; CELL_COUNT];
+        for i in 0..this.length {
+            occupied[this.body[i] as usize] = true;
+        }
+        let mut free_count = CELL_COUNT - this.length;
+        if reserved >= 0 {
+            occupied[reserved as usize] = true;
+            free_count -= 1;
+        }
+
+        let mut seed = TriglavUptimeMilliseconds() | 1;
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let mut free = seed as usize % free_count;
+
+        for i in 0..CELL_COUNT {
+            if !occupied[i] {
+                if free == 0 {
+                    return i as i32;
+                }
+
+                free -= 1;
+            }
+        }
+        -1
+    }
+
+    pub fn Step(&mut this) {
+        this.direction = this.turn;
+        let (head, direction) = (this.body[0], this.direction);
+        let x = head % WIDTH;
+        let y = head / WIDTH;
+
+        if (direction == LEFT && x == 0) || (direction == RIGHT && x == WIDTH - 1) ||
+           (direction == UP && y == 0) || (direction == DOWN && y == HEIGHT - 1) {
+            this.state = GameState::Crashed;
+            return;
+        }
+
+        let next = head + direction;
+        let collected = next == this.pulse;
+        let occupied = if collected { this.length } else { this.length - 1 };
+        for i in 0..occupied {
+            if this.body[i] == next {
+                this.state = GameState::Crashed;
+                return;
+            }
+        }
+
+        if collected {
+            this.length += 1;
+            this.score += 1;
+            this.flip_ready = true;
+        }
+
+        let mut index = this.length - 1;
+        while index > 0 {
+            this.body[index] = this.body[index - 1];
+            index -= 1;
+        }
+        this.body[0] = next;
+
+        if this.bonus_steps > 0 {
+            if next == this.bonus {
+                this.score += BONUS_POINTS;
+                this.flip_ready = true;
+                this.bonus_steps = 0;
+            } else {
+                this.bonus_steps -= 1;
+            }
+        }
+
+        if this.length == CELL_COUNT {
+            this.state = GameState::Won;
+        } else if collected {
+            if this.length + 1 == CELL_COUNT {
+                this.bonus_steps = 0;
+            }
+
+            let reserved = if this.bonus_steps > 0 { this.bonus } else { -1 };
+            this.pulse = this.FreeCell(reserved);
+            let pulses = (this.length - START_LENGTH) as u32;
+            if this.bonus_steps == 0 && pulses % PULSES_PER_LEVEL == 0 && this.length + 1 < CELL_COUNT {
+                this.bonus = this.FreeCell(this.pulse);
+                this.bonus_steps = BONUS_DURATION;
+            }
+        }
+    }
+
+    pub fn Draw(&this, screen: &mut ArcadeScreen) {
+        let mut tiles: [u8; CELL_COUNT] = undefined;
+        for i in 0..CELL_COUNT {
+            tiles[i] = b' ';
+        }
+        tiles[this.pulse as usize] = b'*';
+        if this.bonus_steps > 0 {
+            tiles[this.bonus as usize] = b'$';
+        }
+        for i in 1..(this.length - 1) {
+            tiles[this.body[i] as usize] = b'o';
+        }
+        tiles[this.body[this.length - 1] as usize] = b'+';
+        tiles[this.body[0] as usize] = b'@';
+
+        let mut score = "Score: " + String::FromInteger(this.score);
+        score += if this.flip_ready { "  Flip: ready" } else { "  Flip: spent" };
+        score += "  Lv: " + String::FromInteger(this.Level());
+        if this.bonus_steps > 0 {
+            score += "  Bonus: " + String::FromInteger(this.bonus_steps);
+        }
+        let status = match this.state {
+            GameState::Ready => "Press a direction to start.",
+            GameState::Playing => if this.bonus_steps > 0 { "Bonus ($) awards 3 points before it disappears." } else { "Collect pulses (*) to grow and recharge your flip." },
+            GameState::Crashed => "Game over. Press R to try again.",
+            GameState::Won => "Arena filled! Press R to play again."
+        };
+        screen.Draw("SNAKE", &score, &tiles, WIDTH as usize, HEIGHT as usize,
+                    "Arrows/WASD steer  Space flip  R restart", status);
+    }
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    if args.Length() != 1 {
+        WriteLine("Usage: snake");
+        return 1;
+    }
+
+    let mut game = Game();
+    let mut screen = ArcadeScreen();
+    let mut escape: u32 = 0;
+    let mut last_step = Instant::Now();
+    game.Draw(&mut screen);
+
+    loop {
+        let mut redraw = false;
+        let fits = screen.Fits(WIDTH as usize, HEIGHT as usize);
+
+        if !fits || screen.paused || game.state != GameState::Playing || Pending() {
+            let key = ReadKey(&mut escape);
+            if key == ARCADE_EXIT {
+                screen.Close();
+                return 0;
+            }
+
+            if screen.HandleKey(key) {
+                last_step = Instant::Now();
+                redraw = true;
+            } else if !fits || screen.paused {
+                continue;
+            } else if key == b'r' || key == b'R' {
+                game.Reset();
+                redraw = true;
+            } else if key == b' ' {
+                redraw = game.Flip();
+            } else {
+                let direction = DirectionKey(key);
+                if direction != 0 {
+                    redraw = game.state == GameState::Ready;
+                    game.Steer(direction);
+                    if redraw {
+                        last_step = Instant::Now();
+                    }
+                }
+            }
+        }
+
+        if fits && !screen.paused && game.state == GameState::Playing && last_step.ElapsedMilliseconds() >= game.StepInterval() {
+            game.Step();
+            last_step = Instant::Now();
+            redraw = true;
+        }
+
+        if redraw {
+            game.Draw(&mut screen);
+        }
+
+        Sleep(POLL_INTERVAL);
+    }
+}

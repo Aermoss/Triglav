@@ -1,0 +1,82 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+const VIDEO_FRAME: u32 = 0xFFC0;
+pub const VIDEO_BASE: u32 = 0xFFC4;
+const VIDEO_MODE: u32 = 0xFFC8;
+pub const VIDEO_MODE_TEXT: u32 = 2;
+pub const VIDEO_MODE_GRAPHICS: u32 = 1;
+pub const GRAPHICS_BYTES: u32 = 800 * 600 * 2;
+pub const GRAPHICS_BUFFERS: usize = 2;
+pub const GRAPHICS_SCENE: usize = 2;
+pub const GRAPHICS_WIDTH: u32 = 800;
+pub const GRAPHICS_HEIGHT: u32 = 600;
+pub const BLIT_SOURCE: u32 = 0xFF70;
+pub const BLIT_TARGET: u32 = 0xFF74;
+pub const BLIT_STRIDE: u32 = 0xFF78;
+pub const BLIT_SIZE: u32 = 0xFF7C;
+pub const BLIT_BUSY: u32 = 1;
+pub const BLIT_PRESENT: u32 = 2;
+pub const COPY_UNAVAILABLE: u32 = 0;
+pub const COPY_STARTED: u32 = 1;
+pub const COPY_BUSY: u32 = 2;
+pub const COPY_EVICT: u32 = 1;
+pub const NO_GRAPHICS_OWNER: u32 = 0xFFFFFFFF;
+const EVICT_WORDS: usize = 4096;
+const CACHE_LINE_WORDS: usize = 8;
+
+pub static mut graphics_owner: u32 = NO_GRAPHICS_OWNER;
+pub static mut graphics_physical: [u32; 3];
+pub static mut graphics_virtual: [u32; 3];
+pub static mut graphics_back: usize = 0;
+static mut evict_lines: [u32; 4096];
+
+pub fn EvictDataCache() {
+    let mut i: usize = 0;
+
+    while i < EVICT_WORDS {
+        unsafe { volatile_read(&evict_lines[i] as *u32); }
+        i += CACHE_LINE_WORDS;
+    }
+}
+
+pub fn BlitterStatus() -> u32 {
+    unsafe { volatile_read(BLIT_SIZE as *u32) }
+}
+
+pub fn WaitBlitter() {
+    while (BlitterStatus() & (BLIT_PRESENT | BLIT_BUSY)) == (BLIT_PRESENT | BLIT_BUSY) {}
+}
+
+pub fn GraphicsFrame() -> u32 {
+    unsafe { volatile_read(VIDEO_FRAME as *u32) }
+}
+
+pub fn ShowGraphics(physical: u32, mode: u32) {
+    unsafe {
+        volatile_write(VIDEO_BASE as *mut u32, physical);
+        volatile_write(VIDEO_MODE as *mut u32, mode);
+    }
+}
+
+pub fn ReleaseGraphics(id: u32) {
+    if unsafe { graphics_owner == id } {
+        unsafe {
+            volatile_write(VIDEO_MODE as *mut u32, VIDEO_MODE_TEXT);
+            graphics_owner = NO_GRAPHICS_OWNER;
+        }
+    }
+}

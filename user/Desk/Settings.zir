@@ -1,0 +1,209 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::File;
+use Common::Draw::{Hex, Surface};
+use Common::GUI::*;
+use Common::Widgets::*;
+
+const SETTINGS_LIGHT: u32 = 1;
+const SETTINGS_DARK: u32 = 2;
+const SETTINGS_PASSWORD: u32 = 3;
+const SETTINGS_DO_PASSWORD: u32 = 4;
+const SETTINGS_LOCK: u32 = 5;
+pub const SETTINGS_WIDTH: i32 = 560;
+pub const SETTINGS_HEIGHT: i32 = 372;
+const LOCK_TOP: i32 = 282;
+const THUMB_WIDTH: i32 = 92;
+const THUMB_HEIGHT: i32 = 58;
+const THUMB_GAP: i32 = 12;
+const THUMB_TOP: i32 = 42;
+const ACCENT_TOP: i32 = 236;
+const ACCENT_GAP: i32 = 36;
+
+fn SettingsPath() -> String {
+    "/Settings.cfg".ToString()
+}
+
+fn SaveSettings(desktop: &mut Desktop) {
+    let text = unsafe { "wallpaper=" + String::FromInteger(desktop.wallpaper_style) + "\ntheme=" + (if DARK_THEME { "dark" } else { "light" }) +
+        "\naccent=" + String::FromInteger(ACCENT_INDEX) + "\npassword=" + desktop.password + "\n" };
+    File::WriteText(SettingsPath(), &text);
+}
+
+pub fn LoadSettings(desktop: &mut Desktop) {
+    let mut dark = false;
+    let mut accent: u32 = 0;
+    let mut wallpaper: u32 = 0;
+
+    match File::ReadText(SettingsPath()) {
+        Ok(text) => {
+            for line in text.Split('\n') {
+                if line.StartsWith("password=") {
+                    desktop.password = line.SubString(9).Strip();
+                    continue;
+                }
+
+                let parts = line.Strip().Split('=');
+
+                if parts.Length() != 2 {
+                    continue;
+                }
+
+                let value = parts[1].ToUnsignedInteger().UnwrapOr(0);
+
+                match parts[0] {
+                    "theme" => { dark = parts[1] == "dark"; },
+                    "accent" => { accent = value; },
+                    "wallpaper" => { wallpaper = value; },
+                    _ => {}
+                }
+            }
+        },
+        Err(_error) => {}
+    }
+
+    ApplyTheme(dark, accent);
+
+    if wallpaper != 0 {
+        desktop.SetWallpaper(wallpaper);
+    }
+}
+
+pub class SettingsApp: App {
+    light: &mut Button,
+    dark: &mut Button,
+    password: &mut Button,
+    lock: &mut Button;
+
+    SettingsApp(&mut this): App("Settings", ICON_SETTINGS) {
+        this.light = Create<Button>("Light", SETTINGS_LIGHT);
+        this.dark = Create<Button>("Dark", SETTINGS_DARK);
+        this.light.focusable = false;
+        this.dark.focusable = false;
+        this.password = Create<Button>("Set Password...", SETTINGS_PASSWORD);
+        this.lock = Create<Button>("Lock Now", SETTINGS_LOCK);
+        this.password.focusable = false;
+        this.lock.focusable = false;
+        this.Add(this.light);
+        this.Add(this.dark);
+        this.Add(this.password);
+        this.Add(this.lock);
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.light.Place(20, 168, 96, 26);
+        this.dark.Place(124, 168, 96, 26);
+        this.password.Place(20, LOCK_TOP + 26, 130, 26);
+        this.lock.Place(158, LOCK_TOP + 26, 96, 26);
+    }
+
+    fn Apply(&mut this) {
+        this.GetDesktop().Restyle();
+        SaveSettings(this.GetDesktop());
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        match command {
+            SETTINGS_LIGHT | SETTINGS_DARK => {
+                unsafe { ApplyTheme(command == SETTINGS_DARK, ACCENT_INDEX); }
+                this.Apply();
+            },
+            SETTINGS_PASSWORD => { this.GetDesktop().Prompt(Some(this), "Lock Screen", "New password (empty for none):", String(), SETTINGS_DO_PASSWORD); },
+            SETTINGS_DO_PASSWORD => {
+                this.GetDesktop().password = this.reply.Copy();
+                SaveSettings(this.GetDesktop());
+                this.Invalidate();
+            },
+            SETTINGS_LOCK => { this.GetDesktop().Lock(); },
+            _ => {}
+        }
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32, button: u32) {
+        if y >= THUMB_TOP && y < THUMB_TOP + THUMB_HEIGHT {
+            let index = (x - 20) / (THUMB_WIDTH + THUMB_GAP);
+
+            if x >= 20 && index >= 0 && (index as u32) < WALLPAPER_STYLES && (x - 20) % (THUMB_WIDTH + THUMB_GAP) < THUMB_WIDTH {
+                this.GetDesktop().SetWallpaper(index as u32);
+                SaveSettings(this.GetDesktop());
+                this.Invalidate();
+                return;
+            }
+        }
+
+        if y >= ACCENT_TOP - 14 && y < ACCENT_TOP + 14 {
+            let index = (x - 20) / ACCENT_GAP;
+
+            if x >= 20 && index >= 0 && index < 6 {
+                unsafe { ApplyTheme(DARK_THEME, index as u32); }
+                this.Apply();
+                return;
+            }
+        }
+
+        let index = this.WidgetAt(x, y);
+        this.capture = index;
+
+        if index >= 0 {
+            this.widgets[index as usize].MouseDown(x, y, clicks);
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        unsafe {
+            surface.Fill(0, 0, surface.width, surface.height, WINDOW_FACE);
+            surface.BoldText(20, 16, "Wallpaper", TEXT);
+        }
+
+        for i in 0..(WALLPAPER_STYLES as i32) {
+            let x = 20 + i * (THUMB_WIDTH + THUMB_GAP);
+            let style = i as u32;
+
+            if style == this.GetDesktop().wallpaper_style {
+                unsafe { surface.RoundedFill(x - 3, THUMB_TOP - 3, THUMB_WIDTH + 6, THUMB_HEIGHT + 6, 8, ACCENT); }
+            }
+
+            surface.Gradient(x, THUMB_TOP, THUMB_WIDTH, THUMB_HEIGHT / 2, WallpaperColor(style, 0), WallpaperColor(style, 1));
+            surface.Gradient(x, THUMB_TOP + THUMB_HEIGHT / 2, THUMB_WIDTH, THUMB_HEIGHT - THUMB_HEIGHT / 2, WallpaperColor(style, 1), WallpaperColor(style, 2));
+        }
+
+        unsafe {
+            surface.BoldText(20, 140, "Appearance", TEXT);
+            surface.BoldText(20, 210, "Accent color", TEXT);
+        }
+
+        for i in 0..6 {
+            let center = 20 + 12 + i * ACCENT_GAP;
+
+            if unsafe { i as u32 == ACCENT_INDEX } {
+                unsafe { surface.Disc(center, ACCENT_TOP, 14, TEXT_DIM); }
+            }
+
+            surface.Disc(center, ACCENT_TOP, 11, Hex(accent_colors[i as usize]));
+        }
+
+        unsafe { surface.BoldText(20, LOCK_TOP, "Lock screen", TEXT); }
+        let state = if this.GetDesktop().password.Empty() { "No password is set. Lock with Ctrl+L." } else { "A password is set. Lock with Ctrl+L." };
+        unsafe {
+            surface.Text(270, LOCK_TOP + 31, state, TEXT_DIM);
+            surface.Text(20, LOCK_TOP + 64, "Changes are saved to /Settings.cfg and used at the next login.", TEXT_DIM);
+            this.light.default = !DARK_THEME;
+            this.dark.default = DARK_THEME;
+        }
+        this.PaintWidgets(surface);
+    }
+}

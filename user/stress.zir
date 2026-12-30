@@ -14,26 +14,21 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/thrd", "std/atom", "std/time" : *]
+use std::atom::{AtomicFetchAdd32, AtomicIncrement32};
+use std::io::WriteLine;
+use std::thrd::Thread;
+use std::time::Instant;
 
 const MAX_WORKERS: u32 = 8;
 const BUFFER_WORDS: u32 = 32768;
 const CHAIN_LENGTH: u32 = 512;
+const WORKER_STACK: usize = 64 * 1024;
 
 class Worker {
     pub id: u32,
     pub rounds: u32,
     pub errors: u32,
-    pub reference: u32,
-    pub buffer: *mut u32;
-
-    Worker(&mut this) {
-        this.id = 0;
-        this.rounds = 0;
-        this.errors = 0;
-        this.reference = 0;
-        this.buffer = null;
-    }
+    pub reference: u32
 }
 
 static mut workers: [Worker; 8];
@@ -58,7 +53,7 @@ fn Chain(seed: u32) -> u32 {
     x ^ y
 }
 
-fn Sweep(buffer: *mut u32, pattern: u32) -> u32 {
+fn Sweep(buffer: &mut [u32], pattern: u32) -> u32 {
     let mut errors: u32 = 0;
     let mut i: u32 = 0;
 
@@ -82,56 +77,55 @@ fn Sweep(buffer: *mut u32, pattern: u32) -> u32 {
     errors
 }
 
-fn Work(argument: *mut void) {
-    let worker = &mut workers[argument as usize] as *mut Worker;
-    worker->buffer = new u32[BUFFER_WORDS as usize];
-    worker->reference = Chain(worker->id + 1);
+fn Work(id: u32) {
+    let worker = unsafe { &mut workers[id as usize] };
+    let mut buffer = Vector<u32>();
+    buffer.Resize(BUFFER_WORDS as usize);
+    worker.reference = Chain(worker.id + 1);
 
-    while volatile_read(&stop as *u32) == 0 {
-        if mode != MODE_MEMORY {
-            for _ in 0..(if mode == MODE_CPU { 4 } else { 1 }) {
-                if Chain(worker->id + 1) != worker->reference {
-                    AtomicIncrement32(&mut worker->errors);
+    while unsafe { volatile_read(&stop as *u32) == 0 } {
+        if unsafe { mode != MODE_MEMORY } {
+            let rounds = unsafe { if mode == MODE_CPU { 4 } else { 1 } };
+            for _ in 0..rounds {
+                if Chain(worker.id + 1) != worker.reference {
+                    AtomicIncrement32(&mut worker.errors);
                 }
             }
         }
 
-        if mode != MODE_CPU {
-            let errors = Sweep(worker->buffer, worker->rounds * 0x01000193 + worker->id);
+        if unsafe { mode != MODE_CPU } {
+            let errors = Sweep(buffer.AsSlice(), worker.rounds * 0x01000193 + worker.id);
 
             if errors != 0 {
-                AtomicFetchAdd32(&mut worker->errors, errors);
+                AtomicFetchAdd32(&mut worker.errors, errors);
             }
         }
 
-        if mode == MODE_ALL {
+        if unsafe { mode == MODE_ALL } {
             for _ in 0..64 {
-                AtomicIncrement32(&mut shared_counter);
+                unsafe { AtomicIncrement32(&mut shared_counter); }
             }
         }
 
-        AtomicIncrement32(&mut worker->rounds);
+        AtomicIncrement32(&mut worker.rounds);
     }
-
-    delete[] worker->buffer;
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     let mut seconds: u32 = 0;
     let mut count = Thread::HardwareConcurrency() as u32;
     let mut numbers: u32 = 0;
 
     for i in 1..args.Length() {
-        if args[i] == "cpu" {
-            mode = MODE_CPU;
-        } else if args[i] == "mem" {
-            mode = MODE_MEMORY;
-        } else if args[i] == "all" {
-            mode = MODE_ALL;
-        } else {
-            let value = args[i].ToUnsignedInteger().UnwrapOr(0) as u32;
-            if numbers == 0 { seconds = value; } else if value != 0 { count = value; }
-            numbers += 1;
+        match args[i] {
+            "cpu" => unsafe { mode = MODE_CPU; },
+            "mem" => unsafe { mode = MODE_MEMORY; },
+            "all" => unsafe { mode = MODE_ALL; },
+            _ => {
+                let value = args[i].ToUnsignedInteger().UnwrapOr(0) as u32;
+                if numbers == 0 { seconds = value; } else if value != 0 { count = value; }
+                numbers += 1;
+            }
         }
     }
 
@@ -141,59 +135,58 @@ fn Main(args: &mut Vector<String>) -> i32 {
     WriteLine("Usage: stress [all|cpu|mem] [seconds] [threads]");
     WriteLine("Stressing with " + String::FromInteger(count) + " threads" + (if seconds == 0 { ", press Ctrl+C to stop.".ToString() } else { " for " + String::FromInteger(seconds) + " seconds." }));
 
-    if mode == MODE_CPU {
+    if unsafe { mode == MODE_CPU } {
         WriteLine("Each round runs four multiply/divide chains that stay in the caches.");
-    } else if mode == MODE_MEMORY {
+    } else if unsafe { mode == MODE_MEMORY } {
         WriteLine("Each round sweeps a 128 KB buffer, which does not fit in the caches.");
     } else {
         WriteLine("Each round runs a multiply/divide chain, sweeps a 128 KB buffer and does 64 atomic adds.");
     }
 
     for i in 0..count {
-        workers[i as usize].id = i;
+        unsafe { workers[i as usize].id = i; }
     }
 
-    let mut threads = Vector<*mut Thread>();
+    let mut threads = Vector<Thread>();
 
     for i in 1..count {
-        threads.PushBack(new Thread(Work, i as usize as *mut void, 64 * 1024));
+        threads.PushBack(Thread::Spawn(move || Work(i), WORKER_STACK));
     }
 
-    let mut main_thread = Thread(Work, 0 as usize as *mut void, 64 * 1024);
+    let mut main_thread = Thread::Spawn(|| Work(0), WORKER_STACK);
     let start = Instant::Now();
     let mut previous: u32 = 0;
     let mut elapsed: u32 = 0;
 
     while seconds == 0 || elapsed < seconds {
-        main_thread.Sleep(1, 0);
+        Thread::Sleep(1, 0);
         elapsed += 1;
         let mut total: u32 = 0;
         let mut errors: u32 = 0;
         let mut line = String::FromInteger(elapsed) + "s:";
 
         for i in 0..count {
-            let rounds = volatile_read(&workers[i as usize].rounds as *u32);
+            let rounds = unsafe { volatile_read(&workers[i as usize].rounds as *u32) };
             total += rounds;
-            errors += volatile_read(&workers[i as usize].errors as *u32);
+            unsafe { errors += volatile_read(&workers[i as usize].errors as *u32); }
             line += " " + String::FromInteger(rounds);
         }
 
         line += " | " + String::FromInteger(total - previous) + " rounds/s, errors " + String::FromInteger(errors);
-        WriteLine(line);
+        WriteLine(&line);
         previous = total;
     }
 
-    volatile_write(&mut stop as *mut u32, 1);
+    unsafe { volatile_write(&mut stop as *mut u32, 1); }
     main_thread.Join();
 
     for thread in threads {
-        thread->Join();
-        delete thread;
+        thread.Join();
     }
 
     let mut errors: u32 = 0;
-    for i in 0..count { errors += workers[i as usize].errors; }
+    for i in 0..count { unsafe { errors += workers[i as usize].errors; } }
 
-    WriteLine("Finished after " + String::FromInteger(start.ElapsedMilliseconds()) + " ms, shared counter " + String::FromInteger(shared_counter) + ", errors " + String::FromInteger(errors) + ".");
+    unsafe { WriteLine("Finished after " + String::FromInteger(start.ElapsedMilliseconds()) + " ms, shared counter " + String::FromInteger(shared_counter) + ", errors " + String::FromInteger(errors) + "."); }
     if errors == 0 { 0 } else { 1 }
 }

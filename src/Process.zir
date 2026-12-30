@@ -14,36 +14,43 @@
  * limitations under the License.
  */
 
-#[include "src/Devices.zir", "src/Trap.zir", "src/Memory.zir", "src/Paging.zir", "src/Handles.zir" : *]
+use src::Devices::{MAX_CORES, ReleaseSpinlock, SendInterrupt, TryAcquireSpinlock};
+use src::Graphics::*;
+use src::Handles::CloseProcessFiles;
+use src::Memory::*;
+use src::Paging::*;
+use src::Terminal::CloseOwnedTerminals;
+use src::Trap::*;
+use src::Volume::{FILE_CRASHED, FILE_KILLED, FILE_OK};
 
 type ProcessEntry = fn(u32);
 
-const TICK_RATE: u32 = 100;
-const MILLISECONDS_PER_TICK: u32 = 1000 / TICK_RATE;
+pub const TICK_RATE: u32 = 100;
+pub const MILLISECONDS_PER_TICK: u32 = 1000 / TICK_RATE;
 
-const MAX_PROCESSES: u32 = 32;
-const NO_PROCESS: u32 = 0xFFFFFFFF;
-const NO_CORE: u32 = 0xFFFFFFFF;
-const FIRST_PROCESS: u32 = MAX_CORES;
+pub const MAX_PROCESSES: u32 = 32;
+pub const NO_PROCESS: u32 = 0xFFFFFFFF;
+pub const NO_CORE: u32 = 0xFFFFFFFF;
+pub const FIRST_PROCESS: u32 = MAX_CORES;
 const KERNEL_LOCK: u32 = 0;
 
 const STACK_SIZE: u32 = 1024;
 const BRAM_STACKS: u32 = 12;
-const STACKS_END: u32 = 0x00004000;
-const STACKS_START: u32 = STACKS_END - BRAM_STACKS * STACK_SIZE;
+pub const STACKS_END: u32 = 0x00004000;
+pub const STACKS_START: u32 = STACKS_END - BRAM_STACKS * STACK_SIZE;
 const STACK_CANARY: u32 = 0x5AFE57AC;
-const KERNEL_STACK_SIZE: u32 = 8192;
+pub const KERNEL_STACK_SIZE: u32 = 8192;
 const THREAD_STACK_SIZE: u32 = 64 * 1024;
 const THREAD_STACK_LIMIT: u32 = 4 * 1024 * 1024;
 
 const STATUS_PREVIOUS_ENABLE: u32 = 2;
-const STATUS_PREVIOUS_USER: u32 = 4;
+pub const STATUS_PREVIOUS_USER: u32 = 4;
 
 const FUTEX_WOKEN: u32 = 0;
 const FUTEX_TIMED_OUT: u32 = 1;
 const FUTEX_MISMATCH: u32 = 2;
 
-struct Frame {
+pub struct Frame {
     pub epc: u32,
     pub ra: u32, pub sp: u32, pub gp: u32, pub tp: u32, pub fp: u32,
     pub s1: u32, pub s2: u32, pub s3: u32, pub s4: u32, pub s5: u32, pub s6: u32, pub s7: u32, pub s8: u32, pub s9: u32, pub s10: u32, pub s11: u32,
@@ -52,7 +59,7 @@ struct Frame {
     pub status: u32
 }
 
-enum ProcessState: u32 {
+pub enum ProcessState: u32 {
     Free, Ready, Sleeping, Waiting, Joining, Crashed, Loading, Exiting, Blocked
 }
 
@@ -61,9 +68,9 @@ struct Process {
     pub frame: *mut Frame,
     pub wake_tick: u32,
     pub ticks: u32,
-    pub name: *i8,
-    pub label: [i8; 32],
-    pub arguments: [i8; 128],
+    pub name: *u8,
+    pub label: [u8; 32],
+    pub arguments: [u8; 128],
     pub image: *mut u8,
     pub stack_bottom: u32,
     pub stack_top: u32,
@@ -82,129 +89,122 @@ struct Process {
     pub exit_save: bool,
     pub user_stack: u32,
     pub futex_address: u32,
-    pub futex_timed: bool
+    pub futex_timed: bool,
+    pub console: u32,
+    pub raw_input: bool
 }
 
-static mut processes: [Process; 32];
+pub static mut processes: [Process; 32];
 static mut current_processes: [u32; 8];
 static mut kernel_holders: [bool; 8];
 static mut kernel_waiters: [bool; 8];
-static mut cores_online: [bool; 8];
+pub static mut cores_online: [bool; 8];
 static mut tlb_requests: [u32; 8];
 
-fn CurrentProcess() -> u32 {
-    current_processes[ReadCoreID() as usize]
+pub fn CurrentProcess() -> u32 {
+    unsafe { current_processes[ReadCoreID() as usize] }
 }
 
-fn SetCurrentProcess(id: u32) {
-    current_processes[ReadCoreID() as usize] = id;
+pub fn SetCurrentProcess(id: u32) {
+    unsafe { current_processes[ReadCoreID() as usize] = id; }
 }
 
-fn IsIdle(id: u32) -> bool {
+pub fn IsIdle(id: u32) -> bool {
     id < FIRST_PROCESS
 }
 
-fn GroupOf(id: u32) -> u32 {
-    processes[id as usize].group
+pub fn GroupOf(id: u32) -> u32 {
+    unsafe { processes[id as usize].group }
 }
 
-fn IsThread(id: u32) -> bool {
-    processes[id as usize].group != id
+pub fn IsThread(id: u32) -> bool {
+    unsafe { processes[id as usize].group != id }
 }
 
 fn ServiceShootdown(core: usize) {
-    if volatile_read(&tlb_requests[core] as *u32) != 0 {
+    if unsafe { volatile_read(&tlb_requests[core] as *u32) != 0 } {
         FlushTLB(0);
-        volatile_write(&mut tlb_requests[core] as *mut u32, 0);
+        unsafe { volatile_write(&mut tlb_requests[core] as *mut u32, 0); }
     }
 }
 
 fn ShootdownTLB() {
     let core = ReadCoreID();
-    let mut other: u32 = 0;
 
-    while other < MAX_CORES {
-        if other != core && cores_online[other as usize] {
-            volatile_write(&mut tlb_requests[other as usize] as *mut u32, 1);
+    for other in 0..MAX_CORES {
+        if unsafe { other != core && cores_online[other as usize] } {
+            unsafe { volatile_write(&mut tlb_requests[other as usize] as *mut u32, 1); }
             SendInterrupt(1u32 << other);
 
-            while volatile_read(&tlb_requests[other as usize] as *u32) != 0 {}
+            while unsafe { volatile_read(&tlb_requests[other as usize] as *u32) != 0 } {}
         }
-
-        other += 1;
     }
 }
 
-fn OnlineCores() -> u32 {
+pub fn OnlineCores() -> u32 {
     let mut count: u32 = 0;
-    let mut core: u32 = 0;
 
-    while core < MAX_CORES {
-        if cores_online[core as usize] { count += 1; }
-        core += 1;
+    for core in 0..MAX_CORES {
+        if unsafe { cores_online[core as usize] } { count += 1; }
     }
 
     count
 }
 
-fn AcquireKernel() {
+pub fn AcquireKernel() {
     let core = ReadCoreID() as usize;
-    if kernel_holders[core] { return; }
-    kernel_waiters[core] = true;
+    if unsafe { kernel_holders[core] } { return; }
+    unsafe { kernel_waiters[core] = true; }
 
     while !TryAcquireSpinlock(KERNEL_LOCK) {
         ServiceShootdown(core);
     }
 
-    kernel_waiters[core] = false;
-    kernel_holders[core] = true;
+    unsafe {
+        kernel_waiters[core] = false;
+        kernel_holders[core] = true;
+    }
 }
 
-fn ReleaseKernel() {
+pub fn ReleaseKernel() {
     let core = ReadCoreID() as usize;
-    if !kernel_holders[core] { return; }
-    kernel_holders[core] = false;
+    if unsafe { !kernel_holders[core] } { return; }
+    unsafe { kernel_holders[core] = false; }
     ReleaseSpinlock(KERNEL_LOCK);
 }
 
 fn OtherCoreWaiting() -> bool {
     let core = ReadCoreID();
-    let mut other: u32 = 0;
 
-    while other < MAX_CORES {
-        if other != core && kernel_waiters[other as usize] {
+    for other in 0..MAX_CORES {
+        if unsafe { other != core && kernel_waiters[other as usize] } {
             return true;
         }
-
-        other += 1;
     }
 
     false
 }
 
-fn WakeIdleCores() {
+pub fn WakeIdleCores() {
     let core = ReadCoreID();
-    let mut other: u32 = 0;
 
-    while other < MAX_CORES {
-        if other != core && current_processes[other as usize] == other {
+    for other in 0..MAX_CORES {
+        if unsafe { other != core && current_processes[other as usize] == other } {
             SendInterrupt(1u32 << other);
         }
-
-        other += 1;
     }
 }
 
 @nomangle
-fn PrepareReturn(frame: *Frame) {
-    if (frame->status & STATUS_PREVIOUS_USER) != 0 {
+fn PrepareReturn(frame: &Frame) {
+    if (frame.status & STATUS_PREVIOUS_USER) != 0 {
         ReleaseKernel();
     }
 }
-static mut ticks: u32 = 0;
+pub static mut ticks: u32 = 0;
 
-fn IsStackInBRAM(id: u32) -> bool {
-    processes[id as usize].stack_bottom < STACKS_END
+pub fn IsStackInBRAM(id: u32) -> bool {
+    unsafe { processes[id as usize].stack_bottom < STACKS_END }
 }
 
 fn AllocateStack(id: u32, size: u32) -> u32 {
@@ -217,18 +217,20 @@ fn AllocateStack(id: u32, size: u32) -> u32 {
 
 fn ReleaseStack(id: u32) {
     if !IsStackInBRAM(id) {
-        Free(processes[id as usize].stack_bottom as *mut u8);
+        unsafe { Free(processes[id as usize].stack_bottom as *mut u8); }
     }
 
-    if processes[id as usize].image != null {
-        Free(processes[id as usize].image);
-        processes[id as usize].image = null;
+    if unsafe { processes[id as usize].image != null } {
+        unsafe {
+            Free(processes[id as usize].image);
+            processes[id as usize].image = null;
+        }
     }
 }
 
 fn ReleaseThread(id: u32) {
     let leader = GroupOf(id);
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
 
     if process.user_stack != 0 {
         FreeUserMemory(id, process.user_stack);
@@ -239,53 +241,63 @@ fn ReleaseThread(id: u32) {
     process.page_table = 0;
     process.group = id;
     process.state = ProcessState::Free;
-    processes[leader as usize].members -= 1;
+    unsafe { processes[leader as usize].members -= 1; }
 }
 
-fn ReleaseProcess(id: u32, save: bool) {
+pub fn ReleaseProcess(id: u32, save: bool) {
     if IsThread(id) {
         ReleaseThread(id);
         return;
     }
 
     CloseProcessFiles(id, save);
+    CloseOwnedTerminals(id);
+    unsafe {
+        processes[id as usize].console = 0;
+        processes[id as usize].raw_input = false;
+    }
+    ReleaseGraphics(id);
     FreeProcessAllocations(id);
     ReleaseStack(id);
 
-    if processes[id as usize].page_table != 0 {
-        processes[id as usize].page_table = 0;
+    if unsafe { processes[id as usize].page_table != 0 } {
+        unsafe { processes[id as usize].page_table = 0; }
         FlushTLB(1);
     }
 
-    processes[id as usize].ending = false;
-    processes[id as usize].members = 0;
-    processes[id as usize].state = ProcessState::Free;
+    unsafe {
+        processes[id as usize].ending = false;
+        processes[id as usize].members = 0;
+        processes[id as usize].state = ProcessState::Free;
+    }
 }
 
 fn FinishGroup(leader: u32) {
-    let (error, status, save) = (processes[leader as usize].exit_error, processes[leader as usize].exit_status, processes[leader as usize].exit_save);
+    let (error, status, save) = unsafe { (processes[leader as usize].exit_error, processes[leader as usize].exit_status, processes[leader as usize].exit_save) };
     WakeJoiningProcesses(leader, error, status);
     ReleaseProcess(leader, save);
 }
 
-fn ReleaseMember(id: u32) {
+pub fn ReleaseMember(id: u32) {
     let leader = GroupOf(id);
-    processes[id as usize].kill_pending = false;
+    unsafe { processes[id as usize].kill_pending = false; }
 
     if id != leader {
         ReleaseThread(id);
-    } else if processes[leader as usize].state != ProcessState::Exiting {
-        processes[leader as usize].state = ProcessState::Exiting;
-        processes[leader as usize].members -= 1;
+    } else if unsafe { processes }[leader as usize].state != ProcessState::Exiting {
+        unsafe {
+            processes[leader as usize].state = ProcessState::Exiting;
+            processes[leader as usize].members -= 1;
+        }
     }
 
-    if processes[leader as usize].ending && processes[leader as usize].members == 0 {
+    if unsafe { processes[leader as usize].ending && processes[leader as usize].members == 0 } {
         FinishGroup(leader);
     }
 }
 
 fn RemoveMember(id: u32) {
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
 
     if process.kill_pending {
         return;
@@ -299,9 +311,9 @@ fn RemoveMember(id: u32) {
     }
 }
 
-fn EndGroup(id: u32, error: u32, status: i32, save: bool) {
+pub fn EndGroup(id: u32, error: u32, status: i32, save: bool) {
     let leader = GroupOf(id);
-    let group = &mut processes[leader as usize];
+    let group = unsafe { &mut processes[leader as usize] };
 
     if !group.ending {
         group.ending = true;
@@ -310,23 +322,19 @@ fn EndGroup(id: u32, error: u32, status: i32, save: bool) {
         group.exit_save = save;
     }
 
-    let mut member = FIRST_PROCESS;
-
-    while member < MAX_PROCESSES {
-        if member != leader && processes[member as usize].state != ProcessState::Free && processes[member as usize].group == leader {
+    for member in FIRST_PROCESS..MAX_PROCESSES {
+        if unsafe { member != leader && processes[member as usize].state != ProcessState::Free && processes[member as usize].group == leader } {
             RemoveMember(member);
         }
-
-        member += 1;
     }
 
-    if processes[leader as usize].state != ProcessState::Exiting {
+    if unsafe { processes[leader as usize].state != ProcessState::Exiting } {
         RemoveMember(leader);
     }
 }
 
 fn ActivateProcess(id: u32) {
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
     let core = ReadCoreID();
     process.core = core;
 
@@ -336,19 +344,19 @@ fn ActivateProcess(id: u32) {
     }
 
     if process.page_table != 0 {
-        SetAddressSpace(process.page_table | PTBASE_VALID, process.group);
+        unsafe { SetAddressSpace(process.page_table | PTBASE_VALID, process.group); }
     } else {
-        SetAddressSpace(0, process.group);
+        unsafe { SetAddressSpace(0, process.group); }
     }
 }
 
-fn IsUserProcess(id: u32) -> bool {
-    processes[id as usize].page_table != 0
+pub fn IsUserProcess(id: u32) -> bool {
+    unsafe { processes[id as usize].page_table != 0 }
 }
 
-fn AllocateUserMemory(id: u32, size: u32) -> u32 {
+pub fn AllocateUserMemory(id: u32, size: u32) -> u32 {
     let leader = GroupOf(id);
-    let process = &mut processes[leader as usize];
+    let process = unsafe { &mut processes[leader as usize] };
 
     if process.page_table == 0 {
         return AllocateForProcess(size, leader) as u32;
@@ -369,12 +377,179 @@ fn AllocateUserMemory(id: u32, size: u32) -> u32 {
     address
 }
 
-fn FreeUserMemory(id: u32, address: u32) -> bool {
+fn DropGraphicsBuffers(leader: u32, count: usize) {
+    let root = unsafe { processes[leader as usize].page_table };
+    let pages = (GRAPHICS_BYTES + PAGE_MASK) / PAGE_SIZE;
+    WaitBlitter();
+
+    for i in 0..count {
+        unsafe {
+            UnmapPages(leader, root, graphics_virtual[i], pages);
+            FreeForProcess(graphics_physical[i] as *mut u8, leader);
+        }
+    }
+
+    if unsafe { graphics_physical[GRAPHICS_SCENE] != 0 } {
+        unsafe {
+            UnmapPages(leader, root, graphics_virtual[GRAPHICS_SCENE], pages);
+            FreeForProcess(graphics_physical[GRAPHICS_SCENE] as *mut u8, leader);
+            graphics_physical[GRAPHICS_SCENE] = 0;
+            graphics_virtual[GRAPHICS_SCENE] = 0;
+        }
+    }
+}
+
+pub fn SceneGraphics(id: u32) -> u32 {
     let leader = GroupOf(id);
-    let root = processes[leader as usize].page_table;
+
+    if unsafe { graphics_owner != leader } {
+        return 0;
+    }
+
+    if unsafe { graphics_physical[GRAPHICS_SCENE] != 0 } {
+        return unsafe { graphics_virtual[GRAPHICS_SCENE] };
+    }
+
+    let process = unsafe { &mut processes[leader as usize] };
+    let pages = (GRAPHICS_BYTES + PAGE_MASK) / PAGE_SIZE;
+    let memory = AllocateAligned(GRAPHICS_BYTES, PAGE_SIZE, leader);
+
+    if memory == null {
+        return 0;
+    }
+
+    let address = FindFreeRange(process.page_table, process.heap_hint, pages);
+
+    if address == 0 || !MapPhysical(leader, process.page_table, address, memory as u32, GRAPHICS_BYTES, PTE_WRITE) {
+        FreeForProcess(memory, leader);
+        return 0;
+    }
+
+    process.heap_hint = address + (pages + 1) * PAGE_SIZE;
+    unsafe {
+        graphics_physical[GRAPHICS_SCENE] = memory as u32;
+        graphics_virtual[GRAPHICS_SCENE] = address;
+    }
+    address
+}
+
+pub fn CopyGraphics(id: u32, position: u32, size: u32, flags: u32) -> u32 {
+    if unsafe { graphics_owner != GroupOf(id) || graphics_physical[GRAPHICS_SCENE] == 0 } {
+        return COPY_UNAVAILABLE;
+    }
+
+    let status = BlitterStatus();
+
+    if (status & BLIT_PRESENT) == 0 {
+        return COPY_UNAVAILABLE;
+    }
+
+    if (status & BLIT_BUSY) != 0 {
+        return COPY_BUSY;
+    }
+
+    let left = (position & 0xFFFF) & !1u32;
+    let top = position >> 16;
+    let right = ((position & 0xFFFF) + (size & 0xFFFF) + 1) & !1u32;
+    let bottom = top + (size >> 16);
+
+    if right > GRAPHICS_WIDTH || bottom > GRAPHICS_HEIGHT || right <= left || bottom <= top {
+        return COPY_STARTED;
+    }
+
+    if (flags & COPY_EVICT) != 0 {
+        EvictDataCache();
+    }
+
+    let offset = (top * GRAPHICS_WIDTH + left) * 2;
+    unsafe {
+        volatile_write(BLIT_SOURCE as *mut u32, graphics_physical[GRAPHICS_SCENE] + offset);
+        volatile_write(BLIT_TARGET as *mut u32, graphics_physical[graphics_back] + offset);
+        volatile_write(BLIT_STRIDE as *mut u32, GRAPHICS_WIDTH / 2);
+        volatile_write(BLIT_SIZE as *mut u32, ((bottom - top) << 16) | ((right - left) / 2));
+    }
+    COPY_STARTED
+}
+
+pub fn OpenGraphics(id: u32, mode: u32) -> u32 {
+    let leader = GroupOf(id);
+    let process = unsafe { &mut processes[leader as usize] };
+    let shown_mode = VIDEO_MODE_GRAPHICS | (mode & VIDEO_MODE_TEXT);
+
+    if unsafe { graphics_owner == leader } {
+        unsafe { ShowGraphics(graphics_physical[1 - graphics_back], shown_mode); }
+        return unsafe { graphics_virtual[graphics_back] };
+    }
+
+    if unsafe { graphics_owner != NO_GRAPHICS_OWNER || process.page_table == 0 } {
+        return 0;
+    }
+
+    let pages = (GRAPHICS_BYTES + PAGE_MASK) / PAGE_SIZE;
+
+    for i in 0..GRAPHICS_BUFFERS {
+        let memory = AllocateAligned(GRAPHICS_BYTES, PAGE_SIZE, leader);
+        let address = if memory == null { 0 } else { FindFreeRange(process.page_table, process.heap_hint, pages) };
+
+        if address == 0 || !MapPhysical(leader, process.page_table, address, memory as u32, GRAPHICS_BYTES, PTE_WRITE) {
+            if memory != null {
+                FreeForProcess(memory, leader);
+            }
+
+            DropGraphicsBuffers(leader, i);
+            return 0;
+        }
+
+        process.heap_hint = address + (pages + 1) * PAGE_SIZE;
+        unsafe {
+            graphics_physical[i] = memory as u32;
+            graphics_virtual[i] = address;
+        }
+    }
+
+    EvictDataCache();
+    unsafe {
+        ClearWords(graphics_physical[0] as *mut u8, GRAPHICS_BYTES);
+        ClearWords(graphics_physical[1] as *mut u8, GRAPHICS_BYTES);
+        graphics_owner = leader;
+        graphics_back = 1;
+        ShowGraphics(graphics_physical[0], shown_mode);
+    }
+    unsafe { graphics_virtual[1] }
+}
+
+pub fn PresentGraphics(id: u32) -> u32 {
+    if unsafe { graphics_owner != GroupOf(id) } {
+        return 0;
+    }
+
+    WaitBlitter();
+    EvictDataCache();
+    unsafe {
+        volatile_write(VIDEO_BASE as *mut u32, graphics_physical[graphics_back]);
+        graphics_back = 1 - graphics_back;
+    }
+    unsafe { graphics_virtual[graphics_back] }
+}
+
+pub fn CloseGraphics(id: u32) -> bool {
+    let leader = GroupOf(id);
+
+    if unsafe { graphics_owner != leader } {
+        return false;
+    }
+
+    ReleaseGraphics(leader);
+    DropGraphicsBuffers(leader, GRAPHICS_BUFFERS);
+    true
+}
+
+pub fn FreeUserMemory(id: u32, address: u32) -> bool {
+    let leader = GroupOf(id);
+    let root = unsafe { processes[leader as usize].page_table };
 
     if root == 0 {
-        return FreeForProcess(address as *mut u8, leader);
+        return unsafe { FreeForProcess(address as *mut u8, leader) };
     }
 
     let pages = AllocationPages(root, address);
@@ -385,18 +560,18 @@ fn FreeUserMemory(id: u32, address: u32) -> bool {
 
     UnmapPages(leader, root, address, pages);
 
-    if processes[leader as usize].members > 1 {
+    if unsafe { processes[leader as usize].members > 1 } {
         ShootdownTLB();
     }
 
     true
 }
 
-fn CreateThread(entry: u32, argument: u32, requested: u32) -> u32 {
+pub fn CreateThread(entry: u32, argument: u32, requested: u32) -> u32 {
     let current = CurrentProcess();
     let leader = GroupOf(current);
 
-    if !IsUserProcess(current) || processes[leader as usize].ending || requested > THREAD_STACK_LIMIT {
+    if unsafe { !IsUserProcess(current) || processes[leader as usize].ending || requested > THREAD_STACK_LIMIT } {
         return NO_PROCESS;
     }
 
@@ -407,54 +582,56 @@ fn CreateThread(entry: u32, argument: u32, requested: u32) -> u32 {
         return NO_PROCESS;
     }
 
-    let id = SpawnWithStack(processes[leader as usize].name, entry as *void as ProcessEntry, argument, KERNEL_STACK_SIZE);
+    let id = unsafe { SpawnWithStack(processes[leader as usize].name, entry as *void as ProcessEntry, argument, KERNEL_STACK_SIZE) };
 
     if id == NO_PROCESS {
         FreeUserMemory(current, stack);
         return NO_PROCESS;
     }
 
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
     process.group = leader;
     process.members = 0;
-    process.page_table = processes[leader as usize].page_table;
+    unsafe { process.page_table = processes[leader as usize].page_table; }
     process.user_stack = stack;
-    process.frame->ra = 0;
-    process.frame->sp = stack + size;
-    process.frame->status = STATUS_PREVIOUS_ENABLE | STATUS_PREVIOUS_USER;
-    processes[leader as usize].members += 1;
+    unsafe {
+        (*process.frame).ra = 0;
+        (*process.frame).sp = stack + size;
+        (*process.frame).status = STATUS_PREVIOUS_ENABLE | STATUS_PREVIOUS_USER;
+        processes[leader as usize].members += 1;
+    }
     id
 }
 
-fn WaitOnAddress(frame: *mut Frame, address: u32, expected: u32, milliseconds: u32) -> bool {
-    if volatile_read(address as *u32) != expected {
-        frame->a0 = FUTEX_MISMATCH;
+pub fn WaitOnAddress(frame: &mut Frame, address: u32, expected: u32, milliseconds: u32) -> bool {
+    if unsafe { volatile_read(address as *u32) != expected } {
+        frame.a0 = FUTEX_MISMATCH;
         return false;
     }
 
-    let process = &mut processes[CurrentProcess() as usize];
+    let process = unsafe { &mut processes[CurrentProcess() as usize] };
     process.futex_address = address;
     process.futex_timed = milliseconds != 0xFFFFFFFF;
 
     if process.futex_timed {
-        process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK;
+        unsafe { process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK; }
     }
 
-    frame->a0 = FUTEX_TIMED_OUT;
+    frame.a0 = FUTEX_TIMED_OUT;
     process.state = ProcessState::Blocked;
     true
 }
 
-fn WakeAddress(address: u32, count: u32) -> u32 {
+pub fn WakeAddress(address: u32, count: u32) -> u32 {
     let leader = GroupOf(CurrentProcess());
     let mut woken: u32 = 0;
     let mut id = FIRST_PROCESS;
 
     while id < MAX_PROCESSES && woken < count {
-        let process = &mut processes[id as usize];
+        let process = unsafe { &mut processes[id as usize] };
 
         if process.state == ProcessState::Blocked && process.group == leader && process.futex_address == address {
-            process.frame->a0 = FUTEX_WOKEN;
+            unsafe { (*process.frame).a0 = FUTEX_WOKEN; }
             process.state = ProcessState::Ready;
             woken += 1;
         }
@@ -470,34 +647,38 @@ fn WakeAddress(address: u32, count: u32) -> u32 {
 }
 
 fn SetStack(id: u32, bottom: u32, size: u32) {
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
     process.stack_bottom = bottom;
     process.stack_top = bottom + size;
-    *(bottom as *mut u32) = STACK_CANARY;
+    unsafe { *(bottom as *mut u32) = STACK_CANARY; }
 }
 
-fn InitializeProcesses() {
+pub fn InitializeProcesses() {
     for i in 0..MAX_PROCESSES {
-        processes[i as usize].core = NO_CORE;
-        processes[i as usize].last_core = NO_CORE;
+        unsafe {
+            processes[i as usize].core = NO_CORE;
+            processes[i as usize].last_core = NO_CORE;
+        }
     }
 
     for i in 0..MAX_PROCESSES {
-        processes[i as usize].group = i;
+        unsafe { processes[i as usize].group = i; }
     }
 
-    cores_online[0] = true;
+    unsafe { cores_online[0] = true; }
     SetCurrentProcess(0);
-    processes[0].state = ProcessState::Ready;
-    processes[0].members = 1;
-    processes[0].name = "idle";
-    processes[0].core = 0;
-    processes[0].last_core = 0;
+    unsafe {
+        processes[0].state = ProcessState::Ready;
+        processes[0].members = 1;
+        processes[0].name = "idle";
+        processes[0].core = 0;
+        processes[0].last_core = 0;
+    }
     SetStack(0, AllocateStack(0, STACK_SIZE), STACK_SIZE);
 }
 
-fn InitializeIdle(core: u32, name: *i8, stack: u32, size: u32) {
-    let process = &mut processes[core as usize];
+pub fn InitializeIdle(core: u32, name: *u8, stack: u32, size: u32) {
+    let process = unsafe { &mut processes[core as usize] };
     process.state = ProcessState::Ready;
     process.name = name;
     process.core = core;
@@ -508,11 +689,11 @@ fn InitializeIdle(core: u32, name: *i8, stack: u32, size: u32) {
     SetStack(core, stack, size);
 }
 
-fn Spawn(name: *i8, entry: ProcessEntry, argument: u32) -> u32 {
+pub fn Spawn(name: *u8, entry: ProcessEntry, argument: u32) -> u32 {
     SpawnWithStack(name, entry, argument, STACK_SIZE)
 }
 
-fn SpawnWithStack(name: *i8, entry: ProcessEntry, argument: u32, mut stack_size: u32) -> u32 {
+pub fn SpawnWithStack(name: *u8, entry: ProcessEntry, argument: u32, mut stack_size: u32) -> u32 {
     if stack_size < size_of<Frame>() as u32 + 8 || stack_size > 0xFFFFFFF8 {
         return NO_PROCESS;
     }
@@ -521,7 +702,7 @@ fn SpawnWithStack(name: *i8, entry: ProcessEntry, argument: u32, mut stack_size:
     let interrupts = DisableInterrupts();
     let mut id = FIRST_PROCESS;
 
-    while id < MAX_PROCESSES && processes[id as usize].state != ProcessState::Free && processes[id as usize].state != ProcessState::Crashed {
+    while unsafe { id < MAX_PROCESSES && processes[id as usize].state != ProcessState::Free && processes[id as usize].state != ProcessState::Crashed } {
         id += 1;
     }
 
@@ -530,7 +711,7 @@ fn SpawnWithStack(name: *i8, entry: ProcessEntry, argument: u32, mut stack_size:
         return NO_PROCESS;
     }
 
-    if processes[id as usize].state == ProcessState::Crashed {
+    if unsafe { processes[id as usize].state == ProcessState::Crashed } {
         ReleaseProcess(id, false);
     }
 
@@ -542,20 +723,18 @@ fn SpawnWithStack(name: *i8, entry: ProcessEntry, argument: u32, mut stack_size:
     }
 
     SetStack(id, stack, stack_size);
-    let frame = (stack + stack_size - size_of<Frame>() as u32) as *mut Frame;
-    let words = frame as *mut u32;
+    let address = stack + stack_size - size_of<Frame>() as u32;
+    let words = unsafe { slice(address as *mut u32, size_of<Frame>() / 4) };
+    for i in 0..words.Length() { words[i] = 0; }
+    let frame = unsafe { &mut *(address as *mut Frame) };
 
-    for i in 0..size_of<Frame>() / 4 {
-        words[i] = 0;
-    }
+    frame.epc = entry as *void as u32;
+    frame.ra = ExitProcess as *void as u32;
+    frame.sp = stack + stack_size;
+    frame.a0 = argument;
+    frame.status = STATUS_PREVIOUS_ENABLE;
 
-    frame->epc = entry as *void as u32;
-    frame->ra = ExitProcess as *void as u32;
-    frame->sp = stack + stack_size;
-    frame->a0 = argument;
-    frame->status = STATUS_PREVIOUS_ENABLE;
-
-    let process = &mut processes[id as usize];
+    let process = unsafe { &mut processes[id as usize] };
     process.frame = frame;
     process.ticks = 0;
     process.name = name;
@@ -578,34 +757,37 @@ fn SpawnWithStack(name: *i8, entry: ProcessEntry, argument: u32, mut stack_size:
     id
 }
 
-fn SpawnUser(name: *i8, arguments: *i8, entry: u32) -> u32 {
+pub fn SpawnUser(name: *u8, arguments: *u8, entry: u32) -> u32 {
     let interrupts = DisableInterrupts();
-    let id = SpawnWithStack(name, entry as *void as ProcessEntry, 0, KERNEL_STACK_SIZE);
+    let id = unsafe { SpawnWithStack(name, entry as *void as ProcessEntry, 0, KERNEL_STACK_SIZE) };
 
     if id != NO_PROCESS {
-        let process = &mut processes[id as usize];
+        let process = unsafe { &mut processes[id as usize] };
         let mut i: usize = 0;
 
-        while i < 31 && name[i] != '\0' {
-            process.label[i] = name[i];
+        while unsafe { i < 31 && name[i] != b'\0' } {
+            unsafe { process.label[i] = name[i]; }
             i += 1;
         }
 
-        process.label[i] = '\0';
-        process.name = &process.label[0] as *i8;
+        process.label[i] = b'\0';
+        process.name = &process.label[0] as *u8;
         let mut j: usize = 0;
 
         if arguments != null {
-            while j < 127 && arguments[j] != '\0' {
-                process.arguments[j] = arguments[j];
+            while unsafe { j < 127 && arguments[j] != b'\0' } {
+                unsafe { process.arguments[j] = arguments[j]; }
                 j += 1;
             }
         }
 
-        process.arguments[j] = '\0';
-        process.frame->ra = 0;
-        process.frame->sp = USER_STACK_TOP;
-        process.frame->status = STATUS_PREVIOUS_ENABLE | STATUS_PREVIOUS_USER;
+        process.arguments[j] = b'\0';
+        unsafe {
+            process.console = processes[GroupOf(CurrentProcess()) as usize].console;
+            (*process.frame).ra = 0;
+            (*process.frame).sp = USER_STACK_TOP;
+            (*process.frame).status = STATUS_PREVIOUS_ENABLE | STATUS_PREVIOUS_USER;
+        }
         process.state = ProcessState::Loading;
     }
 
@@ -613,41 +795,37 @@ fn SpawnUser(name: *i8, arguments: *i8, entry: u32) -> u32 {
     id
 }
 
-fn GetCommandLine(buffer: *mut i8, capacity: usize) -> usize {
+pub fn GetCommandLine(buffer: *mut u8, capacity: usize) -> usize {
     if buffer == null || capacity == 0 {
         return 0;
     }
 
-    let source = &processes[GroupOf(CurrentProcess()) as usize].arguments[0] as *i8;
+    let source = unsafe { &processes[GroupOf(CurrentProcess()) as usize].arguments[0] as *u8 };
     let mut i: usize = 0;
 
-    while i + 1 < capacity && source[i] != '\0' {
-        buffer[i] = source[i];
+    while unsafe { i + 1 < capacity && source[i] != b'\0' } {
+        unsafe { buffer[i] = source[i]; }
         i += 1;
     }
 
-    buffer[i] = '\0';
+    unsafe { buffer[i] = b'\0'; }
     i
 }
 
 fn WakeJoiningProcesses(child: u32, error: u32, status: i32) {
-    let mut id: u32 = 1;
-
-    while id < MAX_PROCESSES {
-        let process = &mut processes[id as usize];
+    for id in 1..MAX_PROCESSES {
+        let process = unsafe { &mut processes[id as usize] };
 
         if process.state == ProcessState::Joining && process.child == child {
             if error == FILE_OK && process.child_status != null {
                 WriteProcessWord(process.page_table, process.child_status as u32, status as u32);
             }
 
-            process.frame->a0 = error;
+            unsafe { (*process.frame).a0 = error; }
             process.child = NO_PROCESS;
             process.child_status = null;
             process.state = ProcessState::Ready;
         }
-
-        id += 1;
     }
 }
 
@@ -657,30 +835,28 @@ fn ExitProcess() {
     Yield();
 }
 
-fn ForegroundProcesses() -> u32 {
+pub fn ForegroundProcesses() -> u32 {
     let mut foreground: u32 = 0;
-    let mut id: u32 = 1;
 
-    while id < MAX_PROCESSES {
-        let process = &processes[id as usize];
+    for id in 1..MAX_PROCESSES {
+        let process = unsafe { &processes[id as usize] };
 
-        if process.state == ProcessState::Joining && process.child < MAX_PROCESSES && IsUserProcess(process.child) {
+        if unsafe { process.state == ProcessState::Joining && process.console == 0 && process.child < MAX_PROCESSES && IsUserProcess(process.child) &&
+            !processes[GroupOf(process.child) as usize].raw_input } {
             foreground |= 1u32 << process.child;
         }
-
-        id += 1;
     }
 
     foreground
 }
 
-fn Kill(id: u32) -> bool {
+pub fn Kill(id: u32) -> bool {
     if id >= MAX_PROCESSES || IsIdle(id) || GroupOf(id) == GroupOf(CurrentProcess()) {
         return false;
     }
 
     let interrupts = DisableInterrupts();
-    let killed = processes[id as usize].state != ProcessState::Free;
+    let killed = unsafe { processes[id as usize].state != ProcessState::Free };
 
     if killed {
         EndGroup(id, FILE_KILLED, 0, false);
@@ -690,41 +866,36 @@ fn Kill(id: u32) -> bool {
     killed
 }
 
-fn Sleep(milliseconds: u32) {
+pub fn Sleep(milliseconds: u32) {
     let interrupts = DisableInterrupts();
-    let process = &mut processes[CurrentProcess() as usize];
-    process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK;
+    let process = unsafe { &mut processes[CurrentProcess() as usize] };
+    unsafe { process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK; }
     process.state = ProcessState::Sleeping;
     Yield();
     RestoreInterrupts(interrupts);
 }
 
-fn WaitForInput() {
-    processes[CurrentProcess() as usize].state = ProcessState::Waiting;
+pub fn WaitForInput() {
+    unsafe { processes[CurrentProcess() as usize].state = ProcessState::Waiting; }
     Yield();
 }
 
-fn WakeSleepingProcesses() {
-    let mut id: u32 = 1;
+pub fn WakeSleepingProcesses() {
+    for id in 1..MAX_PROCESSES {
+        let process = unsafe { &mut processes[id as usize] };
 
-    while id < MAX_PROCESSES {
-        let process = &mut processes[id as usize];
-
-        if (process.state == ProcessState::Sleeping || (process.state == ProcessState::Blocked && process.futex_timed)) && ((ticks - process.wake_tick) as i32) >= 0 {
+        if unsafe { (process.state == ProcessState::Sleeping || (process.state == ProcessState::Blocked && process.futex_timed)) && ((ticks - process.wake_tick) as i32) >= 0 } {
             process.state = ProcessState::Ready;
             WakeIdleCores();
         }
-
-        id += 1;
     }
 }
 
-fn WakeWaitingProcesses() -> u32 {
+pub fn WakeWaitingProcesses() -> u32 {
     let mut woken = NO_PROCESS;
-    let mut id: u32 = 1;
 
-    while id < MAX_PROCESSES {
-        let process = &mut processes[id as usize];
+    for id in 1..MAX_PROCESSES {
+        let process = unsafe { &mut processes[id as usize] };
 
         if process.state == ProcessState::Waiting {
             process.state = ProcessState::Ready;
@@ -733,53 +904,48 @@ fn WakeWaitingProcesses() -> u32 {
                 woken = id;
             }
         }
-
-        id += 1;
     }
 
     woken
 }
 
-fn SaveContext(frame: *mut Frame) {
-    let process = &mut processes[CurrentProcess() as usize];
+fn SaveContext(frame: &mut Frame) {
+    let process = unsafe { &mut processes[CurrentProcess() as usize] };
     process.frame = frame;
     process.core = NO_CORE;
 
-    if process.state != ProcessState::Free && process.state != ProcessState::Crashed && *(process.stack_bottom as *u32) != STACK_CANARY {
+    if unsafe { process.state != ProcessState::Free && process.state != ProcessState::Crashed && *(process.stack_bottom as *u32) != STACK_CANARY } {
         process.state = ProcessState::Crashed;
         WakeJoiningProcesses(CurrentProcess(), FILE_CRASHED, 0);
     }
 }
 
-fn SwitchTo(frame: *mut Frame, id: u32) -> *mut Frame {
+pub fn SwitchTo(frame: &mut Frame, id: u32) -> &mut Frame {
     SaveContext(frame);
     SetCurrentProcess(id);
     ActivateProcess(id);
-    processes[id as usize].frame
+    unsafe { &mut *processes[id as usize].frame }
 }
 
 @nomangle
-fn Schedule(frame: *mut Frame) -> *mut Frame {
+pub fn Schedule(frame: &mut Frame) -> &mut Frame {
     SaveContext(frame);
     let mut id = CurrentProcess();
     let yield_kernel = OtherCoreWaiting();
-    let mut i: u32 = 0;
 
-    while i < MAX_PROCESSES {
+    for i in 0..MAX_PROCESSES {
         id = (id + 1) % MAX_PROCESSES;
-        let process = &processes[id as usize];
+        let process = unsafe { &processes[id as usize] };
 
         if !IsIdle(id) && process.state == ProcessState::Ready && process.core == NO_CORE && (!yield_kernel || IsUserProcess(id)) {
             SetCurrentProcess(id);
             ActivateProcess(id);
-            return process.frame;
+            return unsafe { &mut *process.frame };
         }
-
-        i += 1;
     }
 
     let idle = ReadCoreID();
     SetCurrentProcess(idle);
     ActivateProcess(idle);
-    processes[idle as usize].frame
+    unsafe { &mut *processes[idle as usize].frame }
 }

@@ -1,0 +1,193 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{Write, WriteLine};
+use Common::Graphics::{GRAPHICS_HEIGHT, GRAPHICS_WIDTH, GRAPHICS_WITH_TEXT, Rgb, Screen};
+use Common::Input::{Input, InputEvent, KEY_ESCAPE, MOUSE_LEFT, MOUSE_RIGHT};
+
+const FRACTION: u32 = 26;
+const ONE: i32 = 1 << 26;
+const ESCAPE: i32 = 4 << 26;
+const START_STEP: i32 = (ONE / GRAPHICS_WIDTH as i32) * 3;
+const FIRST_BLOCK: u32 = 8;
+const WORK_PER_FRAME: u32 = 100000;
+const PALETTE_SIZE: usize = 64;
+
+fn Multiply(a: i32, b: i32, shift: u32) -> i32 {
+    let negative = (a < 0) != (b < 0);
+    let left = (if a < 0 { -a } else { a }) as u32;
+    let right = (if b < 0 { -b } else { b }) as u32;
+    let (left_high, left_low) = (left >> 16, left & 0xFFFF);
+    let (right_high, right_low) = (right >> 16, right & 0xFFFF);
+    let middle = left_high * right_low + left_low * right_high + ((left_low * right_low) >> 16);
+    let value = ((left_high * right_high) << (32 - shift)) + (middle >> (shift - 16));
+
+    if negative { -(value as i32) } else { value as i32 }
+}
+
+fn Iterate(real: i32, imaginary: i32, limit: u32) -> u32 {
+    let (mut x, mut y) = (0, 0);
+
+    for count in 0..limit {
+        let xx = Multiply(x, x, FRACTION);
+        let yy = Multiply(y, y, FRACTION);
+
+        if xx + yy > ESCAPE {
+            return count;
+        }
+
+        y = Multiply(x, y, FRACTION - 1) + imaginary;
+        x = xx - yy + real;
+    }
+
+    limit
+}
+
+class View {
+    pub center_x: i32 = -ONE / 2,
+    pub center_y = 0,
+    pub step: i32 = START_STEP,
+    pub limit: u32 = 64,
+    pub block: u32 = FIRST_BLOCK,
+    pub row: u32 = 0,
+    pub column: u32 = 0;
+
+    pub fn Restart(&mut this) {
+        (this.block, this.row, this.column) = (FIRST_BLOCK, 0, 0);
+    }
+
+    pub fn Done(&this) -> bool {
+        this.block == 0
+    }
+
+    pub fn Point(&this, x: i32, y: i32) -> (i32, i32) {
+        (this.center_x + (x - (GRAPHICS_WIDTH / 2) as i32) * this.step, this.center_y + (y - (GRAPHICS_HEIGHT / 2) as i32) * this.step)
+    }
+}
+
+fn FillBlock(canvas: &mut Vector<u32>, x: u32, y: u32, size: u32, color: u32) {
+    let pixels = unsafe { canvas.Data() as *mut u16 };
+
+    for row in y..(y + size) {
+        for column in x..(x + size) {
+            unsafe { pixels[(row * GRAPHICS_WIDTH + column) as usize] = color as u16; }
+        }
+    }
+}
+
+fn ShowStatus(view: &View) {
+    let zoom = START_STEP / view.step;
+    Write("\x1B[1;1H MANDEL  " + String::FromInteger(zoom as u32) + "x  depth " + String::FromInteger(view.limit) + (if view.Done() { " done" } else { "     " }) +
+        "  click/right zoom  +/- depth  r reset  q quit\x1B[K");
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+
+    if !screen.Open(GRAPHICS_WITH_TEXT) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    let mut palette = Vector<u32>();
+
+    for i in 0..PALETTE_SIZE {
+        let phase = i as u32 * 4;
+        let red = if phase < 128 { phase * 2 } else { 255 - (phase - 128) * 2 };
+        palette.PushBack(Rgb(red, (phase * 3) & 255, 255 - phase));
+    }
+
+    let mut canvas = Vector<u32>();
+    canvas.Resize((GRAPHICS_WIDTH * GRAPHICS_HEIGHT / 2) as usize);
+
+    for i in 0..canvas.Length() {
+        canvas[i] = 0;
+    }
+
+    let mut view = View();
+    let mut input = Input();
+    let mut event = InputEvent();
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    input.EnableMouse();
+    input.QueryTerminal(GRAPHICS_WIDTH as i32, GRAPHICS_HEIGHT as i32);
+    ShowStatus(&view);
+
+    loop {
+        while input.Next(&mut event) {
+            if event.mouse && event.pressed != 0 {
+                let (real, imaginary) = view.Point(event.x, event.y);
+                (view.center_x, view.center_y) = (real, imaginary);
+
+                if event.pressed == MOUSE_LEFT && view.step > 1 {
+                    view.step /= 2;
+                } else if event.pressed == MOUSE_RIGHT && view.step < START_STEP {
+                    view.step *= 2;
+                }
+
+                view.Restart();
+                ShowStatus(&view);
+            } else if event.key == '+' as u32 || event.key == '=' as u32 {
+                view.limit = if view.limit < 1024 { view.limit * 2 } else { view.limit };
+                view.Restart();
+                ShowStatus(&view);
+            } else if event.key == '-' as u32 {
+                view.limit = if view.limit > 16 { view.limit / 2 } else { view.limit };
+                view.Restart();
+                ShowStatus(&view);
+            } else if event.key == 'r' as u32 || event.key == 'R' as u32 {
+                view = View();
+                ShowStatus(&view);
+            } else if event.key == 'q' as u32 || event.key == 'Q' as u32 || event.key == 0x18 || event.key == KEY_ESCAPE {
+                input.DisableMouse();
+                screen.Close();
+                Write("\x1B[0m\x1B[2J\x1B[H");
+                return 0;
+            }
+        }
+
+        let mut budget = WORK_PER_FRAME;
+
+        while budget > 0 && !view.Done() {
+            let (real, imaginary) = view.Point(view.column as i32, view.row as i32);
+            let count = Iterate(real, imaginary, view.limit);
+            let color = if count >= view.limit { 0 } else { palette[(count as usize) % PALETTE_SIZE] };
+            FillBlock(&mut canvas, view.column, view.row, view.block, color);
+            budget = if count + 1 >= budget { 0 } else { budget - count - 1 };
+            view.column += view.block;
+
+            if view.column >= GRAPHICS_WIDTH {
+                view.column = 0;
+                view.row += view.block;
+
+                if view.row >= GRAPHICS_HEIGHT {
+                    view.row = 0;
+                    view.block /= 2;
+
+                    if view.Done() {
+                        ShowStatus(&view);
+                    }
+                }
+            }
+        }
+
+        screen.Copy(canvas.Data());
+        let (x, y) = (input.x, input.y);
+        screen.Line(x - 6, y, x + 6, y, Rgb(255, 255, 255));
+        screen.Line(x, y - 6, x, y + 6, Rgb(255, 255, 255));
+        screen.Present();
+    }
+}

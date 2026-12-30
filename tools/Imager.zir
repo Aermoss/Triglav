@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec", "std/file" : *]
+use std::file::*;
+use std::io::WriteLine;
+use std::path::Path;
 
 const SECTOR_SIZE: u32 = 512;
 const PARTITION_START: u32 = 2048;
@@ -40,8 +42,10 @@ const FOLDER: u32 = 1;
 static long_name_offsets: [u32; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 
 fn PutHalf(image: *mut u8, offset: usize, value: u32) {
-    image[offset] = (value & 0xFF) as u8;
-    image[offset + 1] = ((value >> 8) & 0xFF) as u8;
+    unsafe {
+        image[offset] = (value & 0xFF) as u8;
+        image[offset + 1] = ((value >> 8) & 0xFF) as u8;
+    }
 }
 
 fn PutWord(image: *mut u8, offset: usize, value: u32) {
@@ -49,9 +53,9 @@ fn PutWord(image: *mut u8, offset: usize, value: u32) {
     PutHalf(image, offset + 2, value >> 16);
 }
 
-fn PutText(image: *mut u8, offset: usize, text: *i8, length: usize) {
+fn PutText(image: *mut u8, offset: usize, text: &str, length: usize) {
     for i in 0..length {
-        image[offset + i] = text[i] as u8;
+        unsafe { image[offset + i] = text[i]; }
     }
 }
 
@@ -60,24 +64,24 @@ fn FileSize(path: &String) -> i64 {
     if file.Open(path, FileMode::Read).IsErr() { return -1; }
 
     match file.Size() {
-        Result<usize, IOError>::Ok(size) => size as i64,
-        Result<usize, IOError>::Err(_) => -1
+        Ok(size) => size as i64,
+        Err(_) => -1
     }
 }
 
 fn ReadInto(path: &String, destination: *mut u8, size: u32) -> bool {
     let mut file = File();
-    file.Open(path, FileMode::Read).IsOk() && file.ReadExact(destination, size as usize).IsOk()
+    file.Open(path, FileMode::Read).IsOk() && file.ReadExact(unsafe { slice(destination, size as usize) }).IsOk()
 }
 
 fn UTF16(name: &String) -> Vector<u16> {
     let mut units = Vector<u16>();
-    let bytes = name.Data() as *u8;
+    let bytes = unsafe { name.Data() as *u8 };
     let length = name.Length();
     let mut i: usize = 0;
 
     while i < length {
-        let first = bytes[i] as u32;
+        let first = unsafe { bytes[i] as u32 };
         let mut code = first;
         let mut extra: usize = 0;
 
@@ -93,7 +97,7 @@ fn UTF16(name: &String) -> Vector<u16> {
         let mut k: usize = 1;
 
         while valid && k <= extra {
-            let next = bytes[i + k] as u32;
+            let next = unsafe { bytes[i + k] as u32 };
             valid = (next & 0xC0) == 0x80;
             code = (code << 6) | (next & 0x3F);
             k += 1;
@@ -118,18 +122,18 @@ fn UTF16(name: &String) -> Vector<u16> {
 }
 
 fn IsShortCharacter(value: u8) -> bool {
-    (value >= ('A' as u8) && value <= ('Z' as u8)) || (value >= ('0' as u8) && value <= ('9' as u8)) || value == ('!' as u8) || value == ('#' as u8) ||
-        value == ('$' as u8) || value == ('%' as u8) || value == ('&' as u8) || value == ('\'' as u8) || value == ('(' as u8) || value == (')' as u8) ||
-        value == ('-' as u8) || value == ('@' as u8) || value == ('^' as u8) || value == ('_' as u8) || value == ('`' as u8) || value == ('{' as u8) ||
-        value == ('}' as u8) || value == ('~' as u8)
+    (value >= (b'A') && value <= (b'Z')) || (value >= (b'0') && value <= (b'9')) || value == (b'!') || value == (b'#') ||
+        value == (b'$') || value == (b'%') || value == (b'&') || value == (b'\'') || value == (b'(') || value == (b')') ||
+        value == (b'-') || value == (b'@') || value == (b'^') || value == (b'_') || value == (b'`') || value == (b'{') ||
+        value == (b'}') || value == (b'~')
 }
 
 fn IsLower(value: u8) -> bool {
-    value >= ('a' as u8) && value <= ('z' as u8)
+    value >= (b'a') && value <= (b'z')
 }
 
 fn IsUpper(value: u8) -> bool {
-    value >= ('A' as u8) && value <= ('Z' as u8)
+    value >= (b'A') && value <= (b'Z')
 }
 
 fn ToUpper(value: u8) -> u8 {
@@ -137,18 +141,18 @@ fn ToUpper(value: u8) -> u8 {
 }
 
 fn IsValidName(name: &String) -> bool {
-    let bytes = name.Data() as *u8;
+    let bytes = unsafe { name.Data() as *u8 };
     let length = name.Length();
 
-    if length == 0 || name == "." || name == ".." || bytes[length - 1] == ('.' as u8) || bytes[length - 1] == (' ' as u8) {
+    if unsafe { length == 0 || name == "." || name == ".." || bytes[length - 1] == (b'.') || bytes[length - 1] == (b' ') } {
         return false;
     }
 
     for i in 0..length {
-        let value = bytes[i];
+        let value = unsafe { bytes[i] };
 
-        if value < 0x20 || value == ('/' as u8) || value == ('\\' as u8) || value == (':' as u8) || value == ('*' as u8) || value == ('?' as u8) ||
-            value == ('"' as u8) || value == ('<' as u8) || value == ('>' as u8) || value == ('|' as u8) {
+        if value < 0x20 || value == (b'/') || value == (b'\\') || value == (b':') || value == (b'*') || value == (b'?') ||
+            value == (b'"') || value == (b'<') || value == (b'>') || value == (b'|') {
             return false;
         }
     }
@@ -164,14 +168,14 @@ fn ShortPart(bytes: *u8, start: usize, end: usize, limit: usize, short: &mut Str
     let (mut lower, mut upper) = (false, false);
 
     for i in start..end {
-        let value = bytes[i];
+        let value = unsafe { bytes[i] };
         (lower, upper) = (lower || IsLower(value), upper || IsUpper(value));
 
         if !IsShortCharacter(ToUpper(value)) {
             return false;
         }
 
-        short += ToUpper(value) as i8;
+        short += ToUpper(value) as char;
     }
 
     for _ in (end - start)..limit {
@@ -190,12 +194,12 @@ fn ShortPart(bytes: *u8, start: usize, end: usize, limit: usize, short: &mut Str
 }
 
 fn DirectShortName(name: &String, short: &mut String, flags: &mut u8) -> bool {
-    let bytes = name.Data() as *u8;
+    let bytes = unsafe { name.Data() as *u8 };
     let length = name.Length();
     let mut dot = length;
 
     for i in 0..length {
-        if bytes[i] == ('.' as u8) {
+        if unsafe { bytes[i] == (b'.') } {
             if dot != length {
                 return false;
             }
@@ -205,7 +209,7 @@ fn DirectShortName(name: &String, short: &mut String, flags: &mut u8) -> bool {
     }
 
     short.Clear();
-    flags = 0;
+    *flags = 0;
 
     if dot == 0 || dot == length - 1 {
         return false;
@@ -219,14 +223,14 @@ fn AliasCharacters(bytes: *u8, start: usize, end: usize, limit: usize) -> String
     let mut i = start;
 
     while i < end && text.Length() < limit {
-        let value = bytes[i];
+        let value = unsafe { bytes[i] };
 
         if value >= 0x80 {
             if (value & 0xC0) != 0x80 {
                 text += '_';
             }
-        } else if value != (' ' as u8) && value != ('.' as u8) {
-            text += (if IsShortCharacter(ToUpper(value)) { ToUpper(value) } else { '_' as u8 }) as i8;
+        } else if value != (b' ') && value != (b'.') {
+            text += (if IsShortCharacter(ToUpper(value)) { ToUpper(value) } else { b'_' }) as char;
         }
 
         i += 1;
@@ -246,18 +250,18 @@ fn Pad(text: &String, length: usize) -> String {
 }
 
 fn MakeAlias(name: &String, existing: &Vector<String>) -> String {
-    let bytes = name.Data() as *u8;
+    let bytes = unsafe { name.Data() as *u8 };
     let length = name.Length();
     let mut start: usize = 0;
 
-    while start < length && (bytes[start] == ('.' as u8) || bytes[start] == (' ' as u8)) {
+    while unsafe { start < length && (bytes[start] == (b'.') || bytes[start] == (b' ')) } {
         start += 1;
     }
 
     let mut dot = length;
 
     for i in start..length {
-        if bytes[i] == ('.' as u8) {
+        if unsafe { bytes[i] == (b'.') } {
             dot = i;
         }
     }
@@ -272,34 +276,34 @@ fn MakeAlias(name: &String, existing: &Vector<String>) -> String {
     let mut number: u64 = 1;
 
     loop {
-        let tail = "~".ToString() + String::FromInteger(number);
+        let tail = "~" + String::FromInteger(number);
         let keep = if base.Length() + tail.Length() > 8 { 8 - tail.Length() } else { base.Length() };
-        let candidate = Pad(base.SubString(0, keep) + tail, 8) + Pad(extension, 3);
+        let candidate = Pad(base.SubString(0, keep) + tail, 8) + Pad(&extension, 3);
 
-        if !existing.Contains(candidate) {
+        if !existing.Contains(&candidate) {
             return candidate;
         }
 
         number += 1;
     }
-
-    String()
 }
 
 fn ShortChecksum(short: &String) -> u8 {
     let mut sum: u32 = 0;
 
     for i in 0..11 {
-        sum = ((((sum & 1) << 7) + (sum >> 1)) + (short.Data()[i as usize] as u8 as u32)) & 0xFF;
+        unsafe { sum = ((((sum & 1) << 7) + (sum >> 1)) + (short.Data()[i as usize] as u8 as u32)) & 0xFF; }
     }
 
     sum as u8
 }
 
 fn WriteShortEntry(image: *mut u8, offset: usize, short: &String, attributes: u8, flags: u8, cluster: u32, size: u32) {
-    PutText(image, offset, short.Data(), 11);
-    image[offset + 11] = attributes;
-    image[offset + 12] = flags;
+    PutText(image, offset, &short, 11);
+    unsafe {
+        image[offset + 11] = attributes;
+        image[offset + 12] = flags;
+    }
     PutHalf(image, offset + 16, FAT_DATE);
     PutHalf(image, offset + 18, FAT_DATE);
     PutHalf(image, offset + 20, cluster >> 16);
@@ -318,9 +322,11 @@ fn WriteLongEntries(image: *mut u8, offset: usize, units: &Vector<u16>, checksum
     for k in 0..count {
         let sequence = count - k;
         let entry = offset + k * ENTRY_SIZE as usize;
-        image[entry] = (sequence | (if k == 0 { 0x40 } else { 0 })) as u8;
-        image[entry + 11] = ATTRIBUTE_LONG_NAME;
-        image[entry + 13] = checksum;
+        unsafe {
+            image[entry] = (sequence | (if k == 0 { 0x40 } else { 0 })) as u8;
+            image[entry + 11] = ATTRIBUTE_LONG_NAME;
+            image[entry + 13] = checksum;
+        }
 
         for j in 0..LONG_NAME_CHARACTERS {
             let index = (sequence - 1) * LONG_NAME_CHARACTERS + j;
@@ -333,20 +339,18 @@ fn WriteLongEntries(image: *mut u8, offset: usize, units: &Vector<u16>, checksum
 }
 
 class ImageBuilder {
-    pub paths: Vector<String>,
-    pub names: Vector<String>,
-    pub ids: Vector<u32>,
-    pub parents: Vector<u32>,
-    pub flags: Vector<u32>,
+    pub paths = Vector<String>(),
+    pub names = Vector<String>(),
+    pub ids = Vector<u32>(),
+    pub parents = Vector<u32>(),
+    pub flags = Vector<u32>(),
     pub next_id: u32 = 1;
-
-    ImageBuilder(&mut this) {}
 
     pub fn Add(&mut this, path: &String, name: &String, parent: u32, flags: u32) -> u32 {
         let id = this.next_id;
         this.next_id += 1;
-        this.paths.PushBack(path);
-        this.names.PushBack(name);
+        this.paths.PushBack(path.Copy());
+        this.names.PushBack(name.Copy());
         this.ids.PushBack(id);
         this.parents.PushBack(parent);
         this.flags.PushBack(flags);
@@ -354,14 +358,10 @@ class ImageBuilder {
     }
 
     pub fn EnsureFolder(&mut this, name: &String, parent: u32) -> u32 {
-        let mut i: usize = 0;
-
-        while i < this.names.Length() {
+        for i in 0..this.names.Length() {
             if this.parents[i] == parent && this.names[i] == name && this.flags[i] == FOLDER {
                 return this.ids[i];
             }
-
-            i += 1;
         }
 
         this.Add(String(), name, parent, FOLDER)
@@ -370,21 +370,18 @@ class ImageBuilder {
     pub fn EnsurePath(&mut this, path: &String) -> u32 {
         let mut parent: u32 = 0;
         let mut start: usize = 0;
-        let mut i: usize = 0;
 
-        while i <= path.Length() {
-            let separator = i == path.Length() || path.Data()[i] == '/' || path.Data()[i] == '\\';
+        for i in 0..=path.Length() {
+            let separator = i == path.Length() || path[i] == b'/' || path[i] == b'\\';
 
             if separator {
                 if i > start {
                     let part = path.SubString(start, i - start);
-                    parent = this.EnsureFolder(part, parent);
+                    parent = this.EnsureFolder(&part, parent);
                 }
 
                 start = i + 1;
             }
-
-            i += 1;
         }
 
         parent
@@ -392,22 +389,22 @@ class ImageBuilder {
 
     pub fn AddContents(&mut this, folder: &String, parent: u32) {
         let entries = match ListFolder(folder) {
-            Result<Vector<FolderEntry>, IOError>::Ok(entries) => entries,
-            Result<Vector<FolderEntry>, IOError>::Err(_) => {
+            Ok(entries) => entries,
+            Err(_) => {
                 return;
             }
         };
 
         for entry in entries {
-            let name = entry.name;
+            let name = entry.name.Copy();
 
             if name != "vendor" && name != "darwin" && name != "linux" && name != "windows" {
-                let path = JoinPath(folder, name);
+                let path = Path(folder).Join(&name).ToString();
 
                 if entry.kind == EntryKind::Folder {
-                    this.AddContents(path, this.EnsureFolder(name, parent));
+                    this.AddContents(&path, this.EnsureFolder(&name, parent));
                 } else {
-                    this.Add(path, name, parent, 0);
+                    this.Add(&path, &name, parent, 0);
                 }
             }
         }
@@ -419,8 +416,6 @@ class Layout {
     pub fat_sectors: u32 = 0,
     pub cluster_count: u32 = 0,
     pub partition_sectors: u32 = 0;
-
-    Layout(&mut this) {}
 
     pub fn ClusterBytes(&this) -> u32 {
         this.cluster_sectors * SECTOR_SIZE
@@ -453,21 +448,23 @@ fn MakeLayout(megabytes: u32) -> Layout {
 
         fat = needed;
     }
-
-    layout
 }
 
 fn WriteBootSector(image: *mut u8, sector: u32, layout: &Layout) {
     let offset = sector as usize * SECTOR_SIZE as usize;
-    image[offset] = 0xEB;
-    image[offset + 1] = 0x58;
-    image[offset + 2] = 0x90;
+    unsafe {
+        image[offset] = 0xEB;
+        image[offset + 1] = 0x58;
+        image[offset + 2] = 0x90;
+    }
     PutText(image, offset + 3, "TRIGLAV ", 8);
     PutHalf(image, offset + 11, SECTOR_SIZE);
-    image[offset + 13] = layout.cluster_sectors as u8;
+    unsafe { image[offset + 13] = layout.cluster_sectors as u8; }
     PutHalf(image, offset + 14, RESERVED_SECTORS);
-    image[offset + 16] = FAT_COUNT as u8;
-    image[offset + 21] = 0xF8;
+    unsafe {
+        image[offset + 16] = FAT_COUNT as u8;
+        image[offset + 21] = 0xF8;
+    }
     PutHalf(image, offset + 24, 63);
     PutHalf(image, offset + 26, 255);
     PutWord(image, offset + 28, PARTITION_START);
@@ -476,13 +473,17 @@ fn WriteBootSector(image: *mut u8, sector: u32, layout: &Layout) {
     PutWord(image, offset + 44, ROOT_CLUSTER);
     PutHalf(image, offset + 48, 1);
     PutHalf(image, offset + 50, 6);
-    image[offset + 64] = 0x80;
-    image[offset + 66] = 0x29;
+    unsafe {
+        image[offset + 64] = 0x80;
+        image[offset + 66] = 0x29;
+    }
     PutWord(image, offset + 67, VOLUME_ID);
     PutText(image, offset + 71, "TRIGLAV    ", 11);
     PutText(image, offset + 82, "FAT32   ", 8);
-    image[offset + 510] = 0x55;
-    image[offset + 511] = 0xAA;
+    unsafe {
+        image[offset + 510] = 0x55;
+        image[offset + 511] = 0xAA;
+    }
 }
 
 fn WriteInformationSector(image: *mut u8, sector: u32, free: u32, next: u32) {
@@ -496,17 +497,21 @@ fn WriteInformationSector(image: *mut u8, sector: u32, free: u32, next: u32) {
 
 fn WriteMasterBootRecord(image: *mut u8, layout: &Layout) {
     let entry: usize = 446;
-    image[entry + 1] = 0xFE;
-    image[entry + 2] = 0xFF;
-    image[entry + 3] = 0xFF;
-    image[entry + 4] = 0x0C;
-    image[entry + 5] = 0xFE;
-    image[entry + 6] = 0xFF;
-    image[entry + 7] = 0xFF;
+    unsafe {
+        image[entry + 1] = 0xFE;
+        image[entry + 2] = 0xFF;
+        image[entry + 3] = 0xFF;
+        image[entry + 4] = 0x0C;
+        image[entry + 5] = 0xFE;
+        image[entry + 6] = 0xFF;
+        image[entry + 7] = 0xFF;
+    }
     PutWord(image, entry + 8, PARTITION_START);
     PutWord(image, entry + 12, layout.partition_sectors);
-    image[510] = 0x55;
-    image[511] = 0xAA;
+    unsafe {
+        image[510] = 0x55;
+        image[511] = 0xAA;
+    }
 }
 
 fn SetChain(image: *mut u8, layout: &Layout, first: u32, count: u32) {
@@ -570,7 +575,7 @@ fn Checksum32(data: *u8, length: usize, skip_boot_fields: bool) -> u32 {
             continue;
         }
 
-        sum = (if (sum & 1) != 0 { 0x80000000 } else { 0 }) + (sum >> 1) + data[i] as u32;
+        unsafe { sum = (if (sum & 1) != 0 { 0x80000000 } else { 0 }) + (sum >> 1) + data[i] as u32; }
     }
 
     sum
@@ -584,7 +589,7 @@ fn Checksum16(data: *u8, length: usize) -> u32 {
             continue;
         }
 
-        sum = ((if (sum & 1) != 0 { 0x8000 } else { 0 }) + (sum >> 1) + data[i] as u32) & 0xFFFF;
+        unsafe { sum = ((if (sum & 1) != 0 { 0x8000 } else { 0 }) + (sum >> 1) + data[i] as u32) & 0xFFFF; }
     }
 
     sum
@@ -609,8 +614,6 @@ class ExFATLayout {
     pub cluster_count: u32 = 0,
     pub partition_sectors: u32 = 0;
 
-    ExFATLayout(&mut this) {}
-
     pub fn ClusterSectors(&this) -> u32 {
         1u32 << this.cluster_shift
     }
@@ -628,10 +631,10 @@ class ExFATLayout {
     }
 }
 
-fn MakeExFATLayout(megabytes: u32) -> ExFATLayout {
+fn MakeExFATLayout(megabytes: u32, cluster_shift: u32) -> ExFATLayout {
     let mut layout = ExFATLayout();
     layout.partition_sectors = megabytes * 2048 - PARTITION_START;
-    layout.cluster_shift = if megabytes <= 256 { 3 } else { 6 };
+    layout.cluster_shift = if cluster_shift != 0 { cluster_shift } else if megabytes <= 256 { 3 } else { 6 };
     let spc = layout.ClusterSectors();
     let mut fat: u32 = 1;
 
@@ -647,8 +650,6 @@ fn MakeExFATLayout(megabytes: u32) -> ExFATLayout {
 
         fat = needed;
     }
-
-    layout
 }
 
 fn ExFATSetEntries(name: &String) -> u32 {
@@ -659,30 +660,34 @@ fn WriteExFATSet(image: *mut u8, offset: usize, name: &String, attributes: u32, 
     let units = UTF16(name);
     let names = (units.Length() + EXFAT_NAME_CHARACTERS - 1) / EXFAT_NAME_CHARACTERS;
     let count = 2 + names;
-    image[offset] = 0x85;
-    image[offset + 1] = (count - 1) as u8;
+    unsafe {
+        image[offset] = 0x85;
+        image[offset + 1] = (count - 1) as u8;
+    }
     PutHalf(image, offset + 4, attributes);
     PutWord(image, offset + 8, FAT_DATE << 16);
     PutWord(image, offset + 12, FAT_DATE << 16);
     PutWord(image, offset + 16, FAT_DATE << 16);
     let stream = offset + 32;
-    image[stream] = 0xC0;
+    unsafe { image[stream] = 0xC0; }
     let mut flags: u32 = 0;
 
     if cluster != 0 {
         flags = if contiguous { 3 } else { 1 };
     }
 
-    image[stream + 1] = flags as u8;
-    image[stream + 3] = units.Length() as u8;
-    PutHalf(image, stream + 4, NameHash(units));
+    unsafe {
+        image[stream + 1] = flags as u8;
+        image[stream + 3] = units.Length() as u8;
+    }
+    PutHalf(image, stream + 4, NameHash(&units));
     PutWord(image, stream + 8, length);
     PutWord(image, stream + 20, cluster);
     PutWord(image, stream + 24, length);
 
     for k in 0..names {
         let entry = offset + (2 + k) * 32;
-        image[entry] = 0xC1;
+        unsafe { image[entry] = 0xC1; }
 
         for j in 0..EXFAT_NAME_CHARACTERS {
             let index = k * EXFAT_NAME_CHARACTERS + j;
@@ -702,11 +707,11 @@ fn WriteExFATChain(image: *mut u8, layout: &ExFATLayout, first: u32, length: u32
 
 fn SetBit(image: *mut u8, base: usize, cluster: u32) {
     let index = (cluster - 2) as usize;
-    image[base + index / 8] = image[base + index / 8] | (1u8 << (index % 8) as u8);
+    unsafe { image[base + index / 8] = image[base + index / 8] | (1u8 << (index % 8) as u8); }
 }
 
-fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, output: &String) -> i32 {
-    let layout = MakeExFATLayout(megabytes);
+fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, cluster_shift: u32, output: &String) -> i32 {
+    let layout = MakeExFATLayout(megabytes, cluster_shift);
     let count = builder.names.Length();
     let cluster_bytes = layout.ClusterBytes();
     let upcase = UpcaseTable();
@@ -717,7 +722,7 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
     entry_counts[0] = 3;
 
     for index in 0..count {
-        entry_counts[builder.parents[index] as usize] += ExFATSetEntries(builder.names[index]);
+        entry_counts[builder.parents[index] as usize] += ExFATSetEntries(&builder.names[index]);
     }
 
     let mut first_clusters = Vector<u32>();
@@ -749,29 +754,33 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
     }
 
     let total = megabytes as usize * 1048576;
-    let image = new u8[total];
-
-    for j in 0..total {
-        image[j] = 0;
-    }
+    let mut bytes = Vector<u8>();
+    bytes.Resize(total);
+    let image = bytes.Data();
 
     let mbr: usize = 446;
-    image[mbr + 1] = 0xFE;
-    image[mbr + 2] = 0xFF;
-    image[mbr + 3] = 0xFF;
-    image[mbr + 4] = 0x07;
-    image[mbr + 5] = 0xFE;
-    image[mbr + 6] = 0xFF;
-    image[mbr + 7] = 0xFF;
+    unsafe {
+        image[mbr + 1] = 0xFE;
+        image[mbr + 2] = 0xFF;
+        image[mbr + 3] = 0xFF;
+        image[mbr + 4] = 0x07;
+        image[mbr + 5] = 0xFE;
+        image[mbr + 6] = 0xFF;
+        image[mbr + 7] = 0xFF;
+    }
     PutWord(image, mbr + 8, PARTITION_START);
     PutWord(image, mbr + 12, layout.partition_sectors);
-    image[510] = 0x55;
-    image[511] = 0xAA;
+    unsafe {
+        image[510] = 0x55;
+        image[511] = 0xAA;
+    }
 
     let boot = PARTITION_START as usize * SECTOR_SIZE as usize;
-    image[boot] = 0xEB;
-    image[boot + 1] = 0x76;
-    image[boot + 2] = 0x90;
+    unsafe {
+        image[boot] = 0xEB;
+        image[boot + 1] = 0x76;
+        image[boot + 2] = 0x90;
+    }
     PutText(image, boot + 3, "EXFAT   ", 8);
     PutWord(image, boot + 64, PARTITION_START);
     PutWord(image, boot + 72, layout.partition_sectors);
@@ -782,13 +791,15 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
     PutWord(image, boot + 96, root_cluster);
     PutWord(image, boot + 100, VOLUME_ID);
     PutHalf(image, boot + 104, 0x0100);
-    image[boot + 108] = 9;
-    image[boot + 109] = layout.cluster_shift as u8;
-    image[boot + 110] = 1;
-    image[boot + 111] = 0x80;
-    image[boot + 112] = ((next_cluster - 2) * 100 / layout.cluster_count) as u8;
-    image[boot + 510] = 0x55;
-    image[boot + 511] = 0xAA;
+    unsafe {
+        image[boot + 108] = 9;
+        image[boot + 109] = layout.cluster_shift as u8;
+        image[boot + 110] = 1;
+        image[boot + 111] = 0x80;
+        image[boot + 112] = ((next_cluster - 2) * 100 / layout.cluster_count) as u8;
+        image[boot + 510] = 0x55;
+        image[boot + 511] = 0xAA;
+    }
 
     for sector in 1..(9 as usize) {
         PutWord(image, boot + sector * 512 + 508, 0xAA550000);
@@ -801,15 +812,15 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
     }
 
     for j in 0..(12 * 512 as usize) {
-        image[boot + 12 * 512 + j] = image[boot + j];
+        unsafe { image[boot + 12 * 512 + j] = image[boot + j]; }
     }
 
     PutWord(image, layout.FatOffset(0), 0xFFFFFFF8);
     PutWord(image, layout.FatOffset(1), 0xFFFFFFFF);
 
-    WriteExFATChain(image, layout, EXFAT_BITMAP_CLUSTER, bitmap_clusters);
-    WriteExFATChain(image, layout, upcase_cluster, upcase_clusters);
-    WriteExFATChain(image, layout, root_cluster, root_count);
+    WriteExFATChain(image, &layout, EXFAT_BITMAP_CLUSTER, bitmap_clusters);
+    WriteExFATChain(image, &layout, upcase_cluster, upcase_clusters);
+    WriteExFATChain(image, &layout, root_cluster, root_count);
 
     let bitmap = layout.ClusterOffset(EXFAT_BITMAP_CLUSTER);
 
@@ -825,17 +836,19 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
 
     let root = layout.ClusterOffset(root_cluster);
     let label = "TRIGLAV".ToString();
-    image[root] = 0x83;
-    image[root + 1] = label.Length() as u8;
-
-    for k in 0..label.Length() {
-        PutHalf(image, root + 2 + k * 2, label.Data()[k] as u32);
+    unsafe {
+        image[root] = 0x83;
+        image[root + 1] = label.Length() as u8;
     }
 
-    image[root + 32] = 0x81;
+    for k in 0..label.Length() {
+        unsafe { PutHalf(image, root + 2 + k * 2, label.Data()[k] as u32); }
+    }
+
+    unsafe { image[root + 32] = 0x81; }
     PutWord(image, root + 32 + 20, EXFAT_BITMAP_CLUSTER);
     PutWord(image, root + 32 + 24, bitmap_bytes);
-    image[root + 64] = 0x82;
+    unsafe { image[root + 64] = 0x82; }
     PutWord(image, root + 64 + 4, Checksum32(image + table, upcase_bytes as usize, false));
     PutWord(image, root + 64 + 20, upcase_cluster);
     PutWord(image, root + 64 + 24, upcase_bytes);
@@ -854,14 +867,14 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
 
             let is_folder = builder.flags[index] == FOLDER;
             let length = if is_folder { cluster_counts[index] * cluster_bytes } else { sizes[index] };
-            offset = WriteExFATSet(image, offset, builder.names[index], if is_folder { ATTRIBUTE_FOLDER as u32 } else { ATTRIBUTE_ARCHIVE as u32 },
+            offset = WriteExFATSet(image, offset, &builder.names[index], if is_folder { ATTRIBUTE_FOLDER as u32 } else { ATTRIBUTE_ARCHIVE as u32 },
                 first_clusters[index], length, true);
         }
     }
 
     for index in 0..count {
         if builder.flags[index] != FOLDER && sizes[index] > 0 &&
-            !ReadInto(builder.paths[index], image + layout.ClusterOffset(first_clusters[index]), sizes[index]) {
+            !ReadInto(&builder.paths[index], image + layout.ClusterOffset(first_clusters[index]), sizes[index]) {
             WriteLine("Cannot read '" + builder.paths[index] + "'.");
             return 1;
         }
@@ -869,7 +882,7 @@ fn WriteExFAT(builder: &ImageBuilder, sizes: &Vector<u32>, megabytes: u32, outpu
 
     let mut file = File();
 
-    if file.Open(output, FileMode::Write).IsErr() || file.Write(image as *u8, total).IsErr() || file.Close().IsErr() {
+    if file.Open(output, FileMode::Write).IsErr() || file.Write(unsafe { slice(image as *u8, total) }).IsErr() || file.Close().IsErr() {
         WriteLine("Cannot write '" + output + "'.");
         return 1;
     }
@@ -887,55 +900,70 @@ fn PrintUsage(executable: String) {
     WriteLine("OPTIONS:");
     WriteLine("  --size=<megabytes>       Make an image of <megabytes>, 64 by default, 33 to 2048 for FAT32");
     WriteLine("  --exfat                  Make an exFAT file system instead of FAT32");
+    WriteLine("  --cluster=<kilobytes>    Use exFAT clusters of <kilobytes>, a power of two from 1 to 32768");
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
-    let (_, executable) = SplitPath(args[0]);
+fn Main(args: Vector<String>) -> i32 {
+    let executable = Path(&args[0]).FileName();
     let mut output = String();
     let mut builder = ImageBuilder();
     let mut megabytes = DEFAULT_MEGABYTES;
     let mut exfat = false;
+    let mut cluster_shift: u32 = 0;
     let mut i: usize = 1;
 
     while i < args.Length() {
-        let arg = args[i];
+        let arg = args[i].Copy();
 
         if arg == "--help" || arg == "-h" {
             PrintUsage(executable);
             return 0;
         } else if arg == "--exfat" {
             exfat = true;
+        } else if arg.StartsWith("--cluster=") {
+            let kilobytes = arg.SubString(10).ToInteger(10).UnwrapOr(0) as u32;
+            let mut sectors = kilobytes * 2;
+
+            while sectors > 1 && (sectors & 1) == 0 {
+                sectors >>= 1;
+                cluster_shift += 1;
+            }
+
+            if kilobytes == 0 || kilobytes > 32768 || sectors != 1 {
+                WriteLine("The cluster size must be a power of two from 1 to 32768 kilobytes.");
+                return 1;
+            }
         } else if arg.StartsWith("--size=") {
-            megabytes = String::ToInteger(arg.SubString(7), 10).UnwrapOr(0) as u32;
+            megabytes = arg.SubString(7).ToInteger(10).UnwrapOr(0) as u32;
         } else if arg == "-o" {
             i += 1;
 
             if i < args.Length() {
-                output = args[i];
+                output = args[i].Copy();
             } else {
                 WriteLine("Missing argument to '-o'.");
                 return 1;
             }
-        } else if let Option<usize>::Some(equal) = arg.Find('=') {
+        } else if let Some(equal) = arg.Find('=') {
             let target = arg.SubString(0, equal);
             let source = arg.SubString(equal + 1);
 
-            if FolderExists(source) {
-                let parent = builder.EnsurePath(target);
-                builder.AddContents(source, parent);
-            } else if FileExists(source) {
-                let (folder, name) = SplitPath(target);
-                let parent = builder.EnsurePath(folder);
-                builder.Add(source, name, parent, 0);
+            if FolderExists(&source) {
+                let parent = builder.EnsurePath(&target);
+                builder.AddContents(&source, parent);
+            } else if FileExists(&source) {
+                let (folder, name) = (Path(&target).Parent().ToString(), Path(&target).FileName());
+                let parent = builder.EnsurePath(&folder);
+                builder.Add(&source, &name, parent, 0);
             } else {
                 WriteLine("Cannot find '" + source + "'.");
                 return 1;
             }
-        } else if FolderExists(arg) {
-            builder.AddContents(arg, 0);
-        } else if FileExists(arg) {
-            let (_, name) = SplitPath(arg);
-            builder.Add(arg, name, 0, 0);
+        } else if FolderExists(&arg) {
+            builder.AddContents(&arg, 0);
+        } else if FileExists(&arg) {
+            let name = Path(&arg).FileName();
+            builder.Add(&arg, &name, 0, 0);
         } else {
             WriteLine("Cannot find '" + arg + "'.");
             return 1;
@@ -971,9 +999,9 @@ fn Main(args: &mut Vector<String>) -> i32 {
     let mut cluster_counts = Vector<u32>();
 
     for index in 0..count {
-        let name = builder.names[index];
+        let name = builder.names[index].Copy();
 
-        if !IsValidName(name) {
+        if !IsValidName(&name) {
             WriteLine("The name '" + name + "' is not allowed on FAT32.");
             return 1;
         }
@@ -981,7 +1009,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
         let mut size: u32 = 0;
 
         if builder.flags[index] != FOLDER {
-            let length = FileSize(builder.paths[index]);
+            let length = FileSize(&builder.paths[index]);
 
             if length < 0 || length > 0xFFFFFFFF {
                 WriteLine("Cannot open '" + builder.paths[index] + "'.");
@@ -1000,7 +1028,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
     }
 
     if exfat {
-        return WriteExFAT(builder, sizes, megabytes, output);
+        return WriteExFAT(&builder, &sizes, megabytes, cluster_shift, &output);
     }
 
     let mut entry_counts = Vector<u32>();
@@ -1020,20 +1048,20 @@ fn Main(args: &mut Vector<String>) -> i32 {
                 continue;
             }
 
-            let name = builder.names[index];
+            let name = builder.names[index].Copy();
             let mut short = String();
             let mut flags: u8 = 0;
 
-            if DirectShortName(name, short, flags) && !taken.Contains(short) {
+            if DirectShortName(&name, &mut short, &mut flags) && !taken.Contains(&short) {
                 (short_names[index], case_flags[index]) = (short, flags);
                 entries += 1;
             } else {
-                short_names[index] = MakeAlias(name, taken);
+                short_names[index] = MakeAlias(&name, &taken);
                 long_names[index] = true;
-                entries += 1 + LongEntryCount(UTF16(name)) as u32;
+                entries += 1 + LongEntryCount(UTF16(&name)) as u32;
             }
 
-            taken.PushBack(short_names[index]);
+            taken.PushBack(short_names[index].Copy());
         }
 
         entry_counts[folder] = entries;
@@ -1063,15 +1091,13 @@ fn Main(args: &mut Vector<String>) -> i32 {
     }
 
     let total = megabytes as usize * 1048576;
-    let image = new u8[total];
+    let mut bytes = Vector<u8>();
+    bytes.Resize(total);
+    let image = bytes.Data();
 
-    for j in 0..total {
-        image[j] = 0;
-    }
-
-    WriteMasterBootRecord(image, layout);
-    WriteBootSector(image, PARTITION_START, layout);
-    WriteBootSector(image, PARTITION_START + 6, layout);
+    WriteMasterBootRecord(image, &layout);
+    WriteBootSector(image, PARTITION_START, &layout);
+    WriteBootSector(image, PARTITION_START + 6, &layout);
     let free = layout.cluster_count + ROOT_CLUSTER - next_cluster;
     WriteInformationSector(image, PARTITION_START + 1, free, next_cluster);
     WriteInformationSector(image, PARTITION_START + 7, free, next_cluster);
@@ -1081,11 +1107,11 @@ fn Main(args: &mut Vector<String>) -> i32 {
         PutWord(image, layout.FatOffset(copy, 1), 0x0FFFFFFF);
     }
 
-    SetChain(image, layout, ROOT_CLUSTER, root_count);
+    SetChain(image, &layout, ROOT_CLUSTER, root_count);
 
     for index in 0..count {
         if cluster_counts[index] > 0 {
-            SetChain(image, layout, first_clusters[index], cluster_counts[index]);
+            SetChain(image, &layout, first_clusters[index], cluster_counts[index]);
         }
     }
 
@@ -1112,14 +1138,14 @@ fn Main(args: &mut Vector<String>) -> i32 {
                 continue;
             }
 
-            let short = short_names[index];
+            let short = short_names[index].Copy();
 
             if long_names[index] {
-                offset = WriteLongEntries(image, offset, UTF16(builder.names[index]), ShortChecksum(short));
+                offset = WriteLongEntries(image, offset, UTF16(&builder.names[index]), ShortChecksum(&short));
             }
 
             let is_folder = builder.flags[index] == FOLDER;
-            WriteShortEntry(image, offset, short, if is_folder { ATTRIBUTE_FOLDER } else { ATTRIBUTE_ARCHIVE }, case_flags[index],
+            WriteShortEntry(image, offset, &short, if is_folder { ATTRIBUTE_FOLDER } else { ATTRIBUTE_ARCHIVE }, case_flags[index],
                 first_clusters[index], if is_folder { 0 } else { sizes[index] });
             offset += ENTRY_SIZE as usize;
         }
@@ -1127,7 +1153,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
 
     for index in 0..count {
         if builder.flags[index] != FOLDER && sizes[index] > 0 &&
-            !ReadInto(builder.paths[index], image + layout.ClusterOffset(first_clusters[index]), sizes[index]) {
+            !ReadInto(&builder.paths[index], image + layout.ClusterOffset(first_clusters[index]), sizes[index]) {
             WriteLine("Cannot read '" + builder.paths[index] + "'.");
             return 1;
         }
@@ -1135,7 +1161,7 @@ fn Main(args: &mut Vector<String>) -> i32 {
 
     let mut file = File();
 
-    if file.Open(output, FileMode::Write).IsErr() || file.Write(image as *u8, total).IsErr() || file.Close().IsErr() {
+    if file.Open(&output, FileMode::Write).IsErr() || file.Write(unsafe { slice(image as *u8, total) }).IsErr() || file.Close().IsErr() {
         WriteLine("Cannot write '" + output + "'.");
         return 1;
     }

@@ -1,0 +1,93 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Draw::{Hex, Surface, TextWidth};
+use Common::GUI::App;
+use Desk::Bitmap::LoadBitmap;
+use Desk::Shared::PathName;
+
+pub const VIEWER_WIDTH: i32 = 520;
+pub const VIEWER_HEIGHT: i32 = 420;
+const VIEWER_STATUS: i32 = 24;
+
+pub class ViewerApp: App {
+    path: String,
+    image = Surface(),
+    loaded = false,
+    message = String();
+
+    ViewerApp(&mut this, path: &String): App("Viewer", 0) {
+        this.path = path.Copy();
+        this.background = Hex(0x26262A);
+        this.Load();
+    }
+
+    pub fn Title(&this) -> String {
+        PathName(&this.path)
+    }
+
+    fn Load(&mut this) {
+        let error = LoadBitmap(&this.path, &mut this.image);
+
+        if !error.Empty() {
+            this.message = error;
+            return;
+        }
+
+        this.loaded = true;
+        this.message = PathName(&this.path) + "   " + String::FromInteger(this.image.width as u32) + " x " + String::FromInteger(this.image.height as u32);
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let (width, height) = (surface.width, surface.height - VIEWER_STATUS);
+        surface.Fill(0, 0, surface.width, surface.height, this.background);
+
+        if this.loaded {
+            let (image_width, image_height) = (this.image.width, this.image.height);
+            let mut shown_width = width - 16;
+            let mut shown_height = shown_width * image_height / image_width;
+
+            if shown_height > height - 16 {
+                shown_height = height - 16;
+                shown_width = shown_height * image_width / image_height;
+            }
+
+            if shown_width > image_width * 4 {
+                (shown_width, shown_height) = (image_width * 4, image_height * 4);
+            }
+
+            let left = (width - shown_width) / 2;
+            let top = (height - shown_height) / 2;
+
+            for y in 0..shown_height {
+                if top + y < 0 || top + y >= height {
+                    continue;
+                }
+
+                let source = this.image.At(0, y * image_height / shown_height);
+                let target = surface.At(left, top + y);
+
+                for x in 0..shown_width {
+                    unsafe { target[x as usize] = source[(x * image_width / shown_width) as usize]; }
+                }
+            }
+        }
+
+        surface.Fill(0, height, surface.width, VIEWER_STATUS, Hex(0x1C1C1F));
+        let text_width = TextWidth(&this.message);
+        surface.Text((surface.width - text_width) / 2, height + 4, &this.message, Hex(0xC8C8CC));
+    }
+}

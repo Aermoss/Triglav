@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir", "Common/Format.zir" : *]
+use std::io::WriteLine;
+use std::str::FromC;
+use Common::Format::{Address, PadRight};
+use Common::System::FILE_OK;
 
 const SYSTEM_LIST_PROCESSES: u32 = 28;
 const MAX_PROCESSES: u32 = 32;
@@ -28,17 +31,19 @@ struct ProcessRecord {
     pub ticks: u32,
     pub flags: u32,
     pub stack_bottom: u32,
-    pub name: [i8; 32]
+    pub name: [u8; 32]
 }
 
 fn ListProcesses() -> Vector<ProcessRecord> {
-    let mut records: [ProcessRecord; 32];
+    let mut records: [ProcessRecord; 32] = undefined;
     let mut count: u32 = 0;
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_LIST_PROCESSES), a0(&mut records[0] as *mut ProcessRecord), a1(MAX_PROCESSES), a2(&mut count as *mut u32) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_LIST_PROCESSES), a0(&mut records[0] as *mut ProcessRecord), a1(MAX_PROCESSES), a2(&mut count as *mut u32) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
     let mut processes = Vector<ProcessRecord>();
 
@@ -51,7 +56,7 @@ fn ListProcesses() -> Vector<ProcessRecord> {
     processes
 }
 
-fn StateName(record: &ProcessRecord) -> *i8 {
+fn StateName(record: &ProcessRecord) -> &str {
     match record.state {
         0 => "free",
         1 => if (record.flags & PROCESS_CURRENT) != 0 { "running" } else { "ready" },
@@ -66,14 +71,14 @@ fn StateName(record: &ProcessRecord) -> *i8 {
     }
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     WriteLine("PID  STATE     TICKS     STACK             NAME");
 
     for record in ListProcesses() {
         let stack = if (record.flags & PROCESS_BRAM_STACK) != 0 { "bram" } else { "sdram" };
 
         WriteLine(PadRight(String::FromInteger(record.id), 5) + PadRight(StateName(record).ToString(), 10) + PadRight(String::FromInteger(record.ticks), 10) +
-            PadRight(stack.ToString(), 6) + Address(record.stack_bottom) + "  " + (&record.name[0] as *i8).ToString() + (if (record.flags & PROCESS_THREAD) != 0 { " (thread)" } else { "" }));
+            PadRight(stack.ToString(), 6) + Address(record.stack_bottom) + "  " + unsafe { FromC(&record.name[0] as *i8) }.ToString() + (if (record.flags & PROCESS_THREAD) != 0 { " (thread)" } else { "" }));
     }
 
     0

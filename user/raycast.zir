@@ -1,0 +1,592 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{Write, WriteLine};
+use std::time::Instant;
+use Common::Graphics::{GRAPHICS_HEIGHT, GRAPHICS_WIDTH, GRAPHICS_WITH_TEXT, Rgb, Screen};
+use Common::Input::*;
+
+const VIEW_WIDTH: i32 = 400;
+const VIEW_HEIGHT: i32 = 300;
+const HORIZON: i32 = VIEW_HEIGHT / 2;
+const MAP_SIZE: i32 = 24;
+const TEXTURE_SIZE: i32 = 64;
+const TEXTURE_PIXELS: i32 = TEXTURE_SIZE * TEXTURE_SIZE;
+const TEXTURE_COUNT: i32 = 6;
+const SHADES: i32 = 16;
+const ONE: i32 = 65536;
+const UNIT: i32 = 16384;
+const PLANE: i32 = 10813;
+const DELTA_LIMIT: i32 = 1 << 22;
+const TURN: i32 = 1024;
+const FOG_CELLS: i32 = 11;
+const NEAREST: i32 = 2048;
+const BODY: i32 = 13107;
+const ORB_COUNT: usize = 5;
+const MINIMAP_CELL: i32 = 4;
+const SKY_TOP: u32 = 0x0B1026;
+const FOG: u32 = 0x5A3A6E;
+
+static world: [u8; 576] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 2, 2, 2, 2, 0, 0, 0, 3, 0, 0, 0, 0, 4, 4, 4, 4, 4, 0, 0, 1,
+    1, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 1,
+    1, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 1,
+    1, 0, 0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 0, 0, 0, 0, 0, 0, 3, 3, 3, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 2, 0, 0, 5, 5, 5, 5, 5, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 4, 4, 4, 4, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 2, 0, 0, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+];
+
+static quarter_sine: [i32; 257] = [
+    0, 101, 201, 302, 402, 503, 603, 704, 804, 904, 1005, 1105, 1205, 1306, 1406, 1506,
+    1606, 1706, 1806, 1906, 2006, 2105, 2205, 2305, 2404, 2503, 2603, 2702, 2801, 2900, 2999, 3098,
+    3196, 3295, 3393, 3492, 3590, 3688, 3786, 3883, 3981, 4078, 4176, 4273, 4370, 4467, 4563, 4660,
+    4756, 4852, 4948, 5044, 5139, 5235, 5330, 5425, 5520, 5614, 5708, 5803, 5897, 5990, 6084, 6177,
+    6270, 6363, 6455, 6547, 6639, 6731, 6823, 6914, 7005, 7096, 7186, 7276, 7366, 7456, 7545, 7635,
+    7723, 7812, 7900, 7988, 8076, 8163, 8250, 8337, 8423, 8509, 8595, 8680, 8765, 8850, 8935, 9019,
+    9102, 9186, 9269, 9352, 9434, 9516, 9598, 9679, 9760, 9841, 9921, 10001, 10080, 10159, 10238, 10316,
+    10394, 10471, 10549, 10625, 10702, 10778, 10853, 10928, 11003, 11077, 11151, 11224, 11297, 11370, 11442, 11514,
+    11585, 11656, 11727, 11797, 11866, 11935, 12004, 12072, 12140, 12207, 12274, 12340, 12406, 12472, 12537, 12601,
+    12665, 12729, 12792, 12854, 12916, 12978, 13039, 13100, 13160, 13219, 13279, 13337, 13395, 13453, 13510, 13567,
+    13623, 13678, 13733, 13788, 13842, 13896, 13949, 14001, 14053, 14104, 14155, 14206, 14256, 14305, 14354, 14402,
+    14449, 14497, 14543, 14589, 14635, 14680, 14724, 14768, 14811, 14854, 14896, 14937, 14978, 15019, 15059, 15098,
+    15137, 15175, 15213, 15250, 15286, 15322, 15357, 15392, 15426, 15460, 15493, 15525, 15557, 15588, 15619, 15649,
+    15679, 15707, 15736, 15763, 15791, 15817, 15843, 15868, 15893, 15917, 15941, 15964, 15986, 16008, 16029, 16049,
+    16069, 16088, 16107, 16125, 16143, 16160, 16176, 16192, 16207, 16221, 16235, 16248, 16261, 16273, 16284, 16295,
+    16305, 16315, 16324, 16332, 16340, 16347, 16353, 16359, 16364, 16369, 16373, 16376, 16379, 16381, 16383, 16384,
+    16384
+];
+
+static orb_colors: [u32; 5] = [0x40E8FF, 0xFF5AD2, 0xFFC83C, 0x7CFF6A, 0xFF7A3A];
+static orb_x: [i32; 5] = [6, 15, 9, 19, 13];
+static orb_y: [i32; 5] = [5, 4, 11, 10, 19];
+
+fn Sine(angle: i32) -> i32 {
+    let a = angle & (TURN - 1);
+
+    if a < 256 { quarter_sine[a as usize] } else if a < 512 { quarter_sine[(512 - a) as usize] } else if a < 768 { -quarter_sine[(a - 512) as usize] } else { -quarter_sine[(1024 - a) as usize] }
+}
+
+fn Cosine(angle: i32) -> i32 {
+    Sine(angle + 256)
+}
+
+fn Absolute(value: i32) -> i32 {
+    if value < 0 { -value } else { value }
+}
+
+fn Limit(value: i32, low: i32, high: i32) -> i32 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+fn Hash(x: i32, y: i32, seed: u32) -> u32 {
+    let mut h = (x as u32) * 374761393 + (y as u32) * 668265263 + seed * 2246822519;
+    h = (h ^ (h >> 13)) * 1274126177;
+    h ^ (h >> 16)
+}
+
+fn Pack(red: i32, green: i32, blue: i32) -> u32 {
+    ((Limit(red, 0, 255) as u32) << 16) | ((Limit(green, 0, 255) as u32) << 8) | (Limit(blue, 0, 255) as u32)
+}
+
+fn Shade(color: u32, toward: u32, amount: i32) -> u32 {
+    let keep = 256 - amount;
+    let red = (((color >> 16) & 255) as i32 * keep + ((toward >> 16) & 255) as i32 * amount) >> 8;
+    let green = (((color >> 8) & 255) as i32 * keep + ((toward >> 8) & 255) as i32 * amount) >> 8;
+    let blue = ((color & 255) as i32 * keep + (toward & 255) as i32 * amount) >> 8;
+    Rgb(red as u32, green as u32, blue as u32)
+}
+
+fn Cell(x: i32, y: i32) -> u8 {
+    if x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE { 1 } else { world[(y * MAP_SIZE + x) as usize] }
+}
+
+fn Texel(kind: i32, x: i32, y: i32) -> u32 {
+    let noise = (Hash(x, y, kind as u32) & 31) as i32 - 16;
+
+    match kind {
+        0 => {
+            let tile = ((x >> 5) + (y >> 5)) & 1;
+            let grout = (x & 31) < 1 || (y & 31) < 1;
+            if grout { Pack(18, 16, 24) } else if tile == 0 { Pack(70 + noise, 62 + noise, 84 + noise) } else { Pack(44 + noise, 40 + noise, 58 + noise) }
+        },
+        1 => {
+            let row = y >> 3;
+            let shifted = x + (if (row & 1) == 0 { 0 } else { 8 });
+            let mortar = (y & 7) == 7 || (shifted & 15) == 15;
+            let tint = (Hash(shifted >> 4, row, 7) & 31) as i32;
+            if mortar { Pack(120 + noise / 2, 110 + noise / 2, 100) } else { Pack(150 + tint + noise, 54 + tint / 2 + noise / 2, 40 + noise / 2) }
+        },
+        2 => {
+            let edge_x = x & 31;
+            let edge_y = y & 31;
+            let base = 104 + (Hash(x >> 5, y >> 5, 3) & 15) as i32 + noise;
+            let light = if edge_x < 2 || edge_y < 2 { 40 } else if edge_x > 29 || edge_y > 29 { -46 } else { 0 };
+            Pack(base + light, base + light + 6, base + light + 18)
+        },
+        3 => {
+            let plank = x >> 4;
+            let grain = ((y + (Hash(plank, 0, 5) & 63) as i32) * 3 + (x & 15) * (x & 15) / 4) & 31;
+            let gap = (x & 15) == 0;
+            if gap { Pack(40, 22, 12) } else { Pack(130 + grain + noise / 2, 78 + grain / 2 + noise / 2, 40 + noise / 3) }
+        },
+        4 => {
+            let panel_x = x & 31;
+            let panel_y = y & 31;
+            let strip = panel_y >= 14 && panel_y <= 17 && panel_x > 3 && panel_x < 28;
+            let rivet = (panel_x == 4 || panel_x == 27) && (panel_y == 4 || panel_y == 27);
+            let seam = panel_x == 0 || panel_y == 0;
+            if strip { Pack(60, 230 - Absolute(panel_y * 2 - 31) * 10, 255) } else if rivet { Pack(190, 200, 210) } else if seam { Pack(16, 20, 28) } else { Pack(44 + noise / 2, 52 + noise / 2, 66 + noise / 2) }
+        },
+        _ => {
+            let moss = (Hash(x >> 3, y >> 3, 9) & 255) as i32 + (Hash(x >> 2, y >> 2, 11) & 63) as i32;
+            let crack = (Hash(x, y >> 2, 13) & 63) == 0;
+            if crack { Pack(30, 34, 30) } else if moss > 200 { Pack(56 + noise, 120 + noise, 50 + noise) } else { Pack(92 + noise, 98 + noise, 90 + noise) }
+        }
+    }
+}
+
+fn AddLight(pixel: u16, color: u32, amount: i32) -> u16 {
+    let value = pixel as u32;
+    let red = Limit(((value >> 11) & 31) as i32 + ((((color >> 19) & 31) as i32 * amount) >> 8), 0, 31);
+    let green = Limit(((value >> 5) & 63) as i32 + ((((color >> 10) & 63) as i32 * amount) >> 8), 0, 63);
+    let blue = Limit((value & 31) as i32 + ((((color >> 3) & 31) as i32 * amount) >> 8), 0, 31);
+    ((red << 11) | (green << 5) | blue) as u16
+}
+
+class Caster {
+    pub view = Vector<u16>(),
+    pub depth = Vector<i32>(),
+    textures = Vector<u16>(),
+    sky = Vector<u16>(),
+    pub x: i32 = 2 * ONE + ONE / 2,
+    pub y: i32 = 9 * ONE + ONE / 2,
+    pub angle = 24,
+    pub speed_forward = 0,
+    pub speed_side = 0,
+    pub speed_turn = 0,
+    pub time: u32 = 0;
+
+    Caster(&mut this) {
+        this.view.Resize((VIEW_WIDTH * VIEW_HEIGHT) as usize);
+        this.depth.Resize(VIEW_WIDTH as usize);
+        this.textures.Resize((TEXTURE_COUNT * SHADES * TEXTURE_PIXELS) as usize);
+
+        for kind in 0..TEXTURE_COUNT {
+            for y in 0..TEXTURE_SIZE {
+                for x in 0..TEXTURE_SIZE {
+                    let color = Texel(kind, x, y);
+
+                    for level in 0..SHADES {
+                        let index = ((kind * SHADES + level) * TEXTURE_PIXELS + y * TEXTURE_SIZE + x) as usize;
+                        this.textures[index] = Shade(color, FOG, level * 256 / SHADES) as u16;
+                    }
+                }
+            }
+        }
+
+        for row in 0..HORIZON {
+            let glow = row * 256 / HORIZON;
+            this.sky.PushBack(Shade(SKY_TOP, FOG, glow * glow / 256) as u16);
+        }
+    }
+
+    fn Blocked(&this, x: i32, y: i32) -> bool {
+        Cell((x - BODY / 4) >> 16, (y - BODY / 4) >> 16) != 0 || Cell((x + BODY / 4) >> 16, (y - BODY / 4) >> 16) != 0 ||
+            Cell((x - BODY / 4) >> 16, (y + BODY / 4) >> 16) != 0 || Cell((x + BODY / 4) >> 16, (y + BODY / 4) >> 16) != 0
+    }
+
+    pub fn Move(&mut this, milliseconds: i32) {
+        this.angle = (this.angle + this.speed_turn * milliseconds / 64) & (TURN - 1);
+        let direction_x = Cosine(this.angle);
+        let direction_y = Sine(this.angle);
+        let step_x = (direction_x * this.speed_forward - direction_y * this.speed_side) / UNIT * milliseconds / 16;
+        let step_y = (direction_y * this.speed_forward + direction_x * this.speed_side) / UNIT * milliseconds / 16;
+
+        if !this.Blocked(this.x + step_x, this.y) {
+            this.x += step_x;
+        }
+
+        if !this.Blocked(this.x, this.y + step_y) {
+            this.y += step_y;
+        }
+
+        this.speed_forward = this.speed_forward * 7 / 8;
+        this.speed_side = this.speed_side * 7 / 8;
+        this.speed_turn = this.speed_turn * 3 / 4;
+    }
+
+    fn Floor(&mut this, direction_x: i32, direction_y: i32, plane_x: i32, plane_y: i32) {
+        let left_x = direction_x - plane_x;
+        let left_y = direction_y - plane_y;
+        let span_x = 2 * plane_x;
+        let span_y = 2 * plane_y;
+        let fogged = Shade(FOG, FOG, 0) as u16;
+
+        for y in (HORIZON + 1)..VIEW_HEIGHT {
+            let distance = HORIZON * ONE / (y - HORIZON);
+            let row = (y * VIEW_WIDTH) as usize;
+
+            if distance >= FOG_CELLS * ONE {
+                for x in 0..(VIEW_WIDTH as usize) {
+                    this.view[row + x] = fogged;
+                }
+
+                continue;
+            }
+
+            let level = distance * SHADES / (FOG_CELLS * ONE);
+            let textures = (level * TEXTURE_PIXELS) as usize;
+            let mut floor_x = this.x + (((distance >> 6) * left_x) >> 8);
+            let mut floor_y = this.y + (((distance >> 6) * left_y) >> 8);
+            let step_x = (((distance >> 6) * span_x) >> 8) / VIEW_WIDTH;
+            let step_y = (((distance >> 6) * span_y) >> 8) / VIEW_WIDTH;
+
+            for x in 0..(VIEW_WIDTH as usize) {
+                let tx = (floor_x >> 10) & (TEXTURE_SIZE - 1);
+                let ty = (floor_y >> 10) & (TEXTURE_SIZE - 1);
+                this.view[row + x] = this.textures[textures + (ty * TEXTURE_SIZE + tx) as usize];
+                floor_x += step_x;
+                floor_y += step_y;
+            }
+        }
+
+        for y in 0..HORIZON {
+            let color = this.sky[y as usize];
+            let row = (y * VIEW_WIDTH) as usize;
+
+            for x in 0..(VIEW_WIDTH as usize) {
+                this.view[row + x] = color;
+            }
+        }
+
+        let stars = 70;
+
+        for i in 0..stars {
+            let sx = (((Hash(i, 0, 21) % 1024) as i32 - this.angle * 2) & 1023) * VIEW_WIDTH / 512;
+            let sy = (Hash(i, 1, 21) % (HORIZON as u32 * 2 / 3)) as i32;
+
+            if sx < VIEW_WIDTH {
+                let twinkle = ((Hash(i, (this.time / 6) as i32, 23) & 3) as i32) * 40 + 120;
+                this.view[(sy * VIEW_WIDTH + sx) as usize] = Rgb(twinkle as u32, twinkle as u32, (twinkle + 30) as u32) as u16;
+            }
+        }
+    }
+
+    fn Walls(&mut this, direction_x: i32, direction_y: i32, plane_x: i32, plane_y: i32) {
+        let map_x0 = this.x >> 16;
+        let map_y0 = this.y >> 16;
+        let fraction_x = this.x & (ONE - 1);
+        let fraction_y = this.y & (ONE - 1);
+
+        for column in 0..VIEW_WIDTH {
+            let camera = 2 * column * UNIT / VIEW_WIDTH - UNIT;
+            let ray_x = direction_x + ((plane_x * camera) >> 14);
+            let ray_y = direction_y + ((plane_y * camera) >> 14);
+            let delta_x = if ray_x == 0 { DELTA_LIMIT } else { Limit((1 << 30) / Absolute(ray_x), 0, DELTA_LIMIT) };
+            let delta_y = if ray_y == 0 { DELTA_LIMIT } else { Limit((1 << 30) / Absolute(ray_y), 0, DELTA_LIMIT) };
+            let step_x = if ray_x < 0 { -1 } else { 1 };
+            let step_y = if ray_y < 0 { -1 } else { 1 };
+            let mut side_x = (((if ray_x < 0 { fraction_x } else { ONE - fraction_x }) >> 4) * (delta_x >> 4)) >> 8;
+            let mut side_y = (((if ray_y < 0 { fraction_y } else { ONE - fraction_y }) >> 4) * (delta_y >> 4)) >> 8;
+            let mut map_x = map_x0;
+            let mut map_y = map_y0;
+            let mut side = 0;
+            let mut kind = 1;
+
+            for _ in 0..64 {
+                if side_x < side_y {
+                    side_x += delta_x;
+                    map_x += step_x;
+                    side = 0;
+                } else {
+                    side_y += delta_y;
+                    map_y += step_y;
+                    side = 1;
+                }
+
+                let cell = Cell(map_x, map_y);
+
+                if cell != 0 {
+                    kind = cell as i32;
+                    break;
+                }
+            }
+
+            let distance = Limit(if side == 0 { side_x - delta_x } else { side_y - delta_y }, NEAREST, 64 * ONE);
+            this.depth[column as usize] = distance;
+            let height = VIEW_HEIGHT * ONE / distance;
+            let top = HORIZON - height / 2;
+            let first = Limit(top, 0, VIEW_HEIGHT);
+            let last = Limit(top + height, 0, VIEW_HEIGHT);
+            let hit = if side == 0 { this.y + (((distance >> 6) * ray_y) >> 8) } else { this.x + (((distance >> 6) * ray_x) >> 8) };
+            let mut tx = (hit >> 10) & (TEXTURE_SIZE - 1);
+
+            if (side == 0 && ray_x > 0) || (side == 1 && ray_y < 0) {
+                tx = TEXTURE_SIZE - 1 - tx;
+            }
+
+            let level = Limit(distance * SHADES / (FOG_CELLS * ONE) + side * 2, 0, SHADES - 1);
+            let base = ((kind * SHADES + level) * TEXTURE_PIXELS + tx) as usize;
+            let step = (TEXTURE_SIZE << 16) / height;
+            let mut position = (first - top) * step;
+            let mut index = (first * VIEW_WIDTH + column) as usize;
+
+            for _ in first..last {
+                let ty = (position >> 16) & (TEXTURE_SIZE - 1);
+                this.view[index] = this.textures[base + (ty * TEXTURE_SIZE) as usize];
+                position += step;
+                index += VIEW_WIDTH as usize;
+            }
+        }
+    }
+
+    fn Orbs(&mut this, direction_x: i32, direction_y: i32) {
+        let mut order: [usize; 5] = [0, 1, 2, 3, 4];
+        let mut depths: [i32; 5] = [0, 0, 0, 0, 0];
+        let mut laterals: [i32; 5] = [0, 0, 0, 0, 0];
+
+        for i in 0..ORB_COUNT {
+            let drift = Sine((this.time * 3) as i32 + i as i32 * 200) / 4;
+            let relative_x = orb_x[i] * ONE + ONE / 2 + drift - this.x;
+            let relative_y = orb_y[i] * ONE + ONE / 2 - this.y;
+            depths[i] = (relative_x * (direction_x >> 6) + relative_y * (direction_y >> 6)) >> 8;
+            laterals[i] = (relative_y * (direction_x >> 6) - relative_x * (direction_y >> 6)) >> 8;
+        }
+
+        for i in 0..ORB_COUNT {
+            for j in 0..(ORB_COUNT - 1 - i) {
+                if depths[order[j]] < depths[order[j + 1]] {
+                    let swap = order[j];
+                    order[j] = order[j + 1];
+                    order[j + 1] = swap;
+                }
+            }
+        }
+
+        for n in 0..ORB_COUNT {
+            let i = order[n];
+            let depth = depths[i];
+
+            if depth < ONE / 4 || depth > FOG_CELLS * ONE {
+                continue;
+            }
+
+            let ratio = laterals[i] / (depth >> 8);
+            let center_x = VIEW_WIDTH / 2 + ((ratio * 303) >> 8);
+            let size = VIEW_HEIGHT * ONE / depth;
+            let radius = Limit(size / 7, 1, 120);
+            let bob = Sine((this.time * 8) as i32 + i as i32 * 333) * size / (UNIT * 12);
+            let center_y = HORIZON + size / 8 + bob;
+            let halo = radius * 2;
+            let color = orb_colors[i];
+
+            for column in (center_x - halo)..(center_x + halo + 1) {
+                if column < 0 || column >= VIEW_WIDTH || depth > this.depth[column as usize] {
+                    continue;
+                }
+
+                let dx = column - center_x;
+
+                for row in Limit(center_y - halo, 0, VIEW_HEIGHT)..Limit(center_y + halo + 1, 0, VIEW_HEIGHT) {
+                    let dy = row - center_y;
+                    let distance = dx * dx + dy * dy;
+
+                    if distance >= halo * halo {
+                        continue;
+                    }
+
+                    let index = (row * VIEW_WIDTH + column) as usize;
+
+                    if distance < radius * radius {
+                        let core = 256 - distance * 256 / (radius * radius);
+                        let tint = Shade(color, 0xFFFFFF, core * core / 400);
+                        this.view[index] = tint as u16;
+                    } else {
+                        let glow = 256 - distance * 256 / (halo * halo);
+                        this.view[index] = AddLight(this.view[index], color, glow * glow / 384);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn Render(&mut this) {
+        let direction_x = Cosine(this.angle);
+        let direction_y = Sine(this.angle);
+        let plane_x = -direction_y * PLANE / UNIT;
+        let plane_y = direction_x * PLANE / UNIT;
+        this.Floor(direction_x, direction_y, plane_x, plane_y);
+        this.Walls(direction_x, direction_y, plane_x, plane_y);
+        this.Orbs(direction_x, direction_y);
+    }
+
+    pub fn Present(&this, screen: &mut Screen) {
+        let words = unsafe { screen.pixels as *mut u32 };
+        let half = GRAPHICS_WIDTH as usize / 2;
+
+        for y in 0..VIEW_HEIGHT {
+            let source = (y * VIEW_WIDTH) as usize;
+            let upper = (y as usize) * 2 * half;
+            let lower = upper + half;
+
+            for x in 0..(VIEW_WIDTH as usize) {
+                let pixel = this.view[source + x] as u32;
+                let pair = pixel | (pixel << 16);
+                unsafe {
+                    words[upper + x] = pair;
+                    words[lower + x] = pair;
+                }
+            }
+        }
+    }
+
+    pub fn Minimap(&this, screen: &mut Screen) {
+        let left = GRAPHICS_WIDTH as i32 - MAP_SIZE * MINIMAP_CELL - 12;
+        let top = 28;
+        screen.Fill(left - 3, top - 3, MAP_SIZE * MINIMAP_CELL + 6, MAP_SIZE * MINIMAP_CELL + 6, Rgb(12, 10, 20));
+
+        for y in 0..MAP_SIZE {
+            for x in 0..MAP_SIZE {
+                let cell = Cell(x, y) as i32;
+
+                if cell != 0 {
+                    let color = this.textures[((cell * SHADES + 4) * TEXTURE_PIXELS + 18 * TEXTURE_SIZE + 20) as usize] as u32;
+                    screen.Fill(left + x * MINIMAP_CELL, top + y * MINIMAP_CELL, MINIMAP_CELL, MINIMAP_CELL, color);
+                }
+            }
+        }
+
+        for i in 0..ORB_COUNT {
+            let color = orb_colors[i];
+            screen.Fill(left + orb_x[i] * MINIMAP_CELL + 1, top + orb_y[i] * MINIMAP_CELL + 1, 2, 2, Rgb(color >> 16, (color >> 8) & 255, color & 255));
+        }
+
+        let px = left + this.x * MINIMAP_CELL / ONE;
+        let py = top + this.y * MINIMAP_CELL / ONE;
+
+        for t in 0..9 {
+            let lx = px + Cosine(this.angle) * t / UNIT;
+            let ly = py + Sine(this.angle) * t / UNIT;
+            screen.Fill(lx, ly, 1, 1, Rgb(255, 255, 255));
+        }
+
+        screen.Fill(px - 1, py - 1, 3, 3, Rgb(255, 230, 90));
+    }
+}
+
+fn ShowStatus(fps: u32, map: bool) {
+    Write("\x1B[1;1H\x1B[97m RAYCAST  " + String::FromInteger(fps) + " fps   W/S or arrows walk   A/D strafe   mouse or arrows turn   M map " +
+        (if map { "on " } else { "off" }) + "   Q quit\x1B[K\x1B[0m");
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+
+    if !screen.Open(GRAPHICS_WITH_TEXT) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    let mut caster = Caster();
+    let mut input = Input();
+    let mut event = InputEvent();
+    let mut map = true;
+    let mut mouse_x = -1;
+    let mut counted: u32 = 0;
+    let mut fps: u32 = 0;
+    let mut second = Instant::Now();
+    let mut frame = Instant::Now();
+    input.EnableMouse();
+    input.QueryTerminal(GRAPHICS_WIDTH as i32, GRAPHICS_HEIGHT as i32);
+    ShowStatus(fps, map);
+
+    loop {
+        while input.Next(&mut event) {
+            if event.mouse {
+                if mouse_x >= 0 && event.wheel == 0 {
+                    caster.speed_turn += (event.x - mouse_x) * 3;
+                }
+
+                mouse_x = event.x;
+                continue;
+            }
+
+            let key = event.key;
+
+            if key == 'q' as u32 || key == 'Q' as u32 || key == 0x18 || key == KEY_ESCAPE {
+                input.DisableMouse();
+                screen.Close();
+                Write("\x1B[0m\x1B[2J\x1B[H");
+                return 0;
+            } else if key == 'w' as u32 || key == 'W' as u32 || key == KEY_UP {
+                caster.speed_forward = Limit(caster.speed_forward + 1400, -3000, 3000);
+            } else if key == 's' as u32 || key == 'S' as u32 || key == KEY_DOWN {
+                caster.speed_forward = Limit(caster.speed_forward - 1400, -3000, 3000);
+            } else if key == 'a' as u32 || key == 'A' as u32 {
+                caster.speed_side = Limit(caster.speed_side - 1200, -2400, 2400);
+            } else if key == 'd' as u32 || key == 'D' as u32 {
+                caster.speed_side = Limit(caster.speed_side + 1200, -2400, 2400);
+            } else if key == KEY_LEFT {
+                caster.speed_turn = Limit(caster.speed_turn - 22, -40, 40);
+            } else if key == KEY_RIGHT {
+                caster.speed_turn = Limit(caster.speed_turn + 22, -40, 40);
+            } else if key == 'm' as u32 || key == 'M' as u32 {
+                map = !map;
+                ShowStatus(fps, map);
+            }
+        }
+
+        let elapsed = Limit(frame.ElapsedMilliseconds() as i32, 1, 100);
+        frame = Instant::Now();
+        caster.Move(elapsed);
+        caster.time += 1;
+        caster.Render();
+        caster.Present(&mut screen);
+
+        if map {
+            caster.Minimap(&mut screen);
+        }
+
+        screen.Present();
+        counted += 1;
+
+        if second.ElapsedMilliseconds() >= 1000 {
+            fps = counted;
+            counted = 0;
+            second = Instant::Now();
+            ShowStatus(fps, map);
+        }
+    }
+}

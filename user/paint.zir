@@ -1,0 +1,195 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{Write, WriteLine};
+use Common::Graphics::{GRAPHICS_HEIGHT, GRAPHICS_WIDTH, GRAPHICS_WITH_TEXT, Rgb, Screen};
+use Common::Input::{Input, InputEvent, KEY_ESCAPE, MOUSE_LEFT, MOUSE_RIGHT};
+
+const TOOLBAR_TOP: i32 = 16;
+const SWATCH_WIDTH: i32 = 40;
+const SWATCH_HEIGHT: i32 = 24;
+const SWATCH_COUNT: usize = 16;
+const CANVAS_TOP: i32 = TOOLBAR_TOP + SWATCH_HEIGHT;
+const MAXIMUM_BRUSH: i32 = 40;
+
+class Canvas {
+    pub words = Vector<u32>();
+
+    Canvas(&mut this) {
+        this.words.Resize((GRAPHICS_WIDTH * GRAPHICS_HEIGHT / 2) as usize);
+    }
+
+    pub fn Clear(&mut this, color: u32) {
+        let pair = (color & 0xFFFF) | ((color & 0xFFFF) << 16);
+
+        for i in 0..this.words.Length() {
+            this.words[i] = pair;
+        }
+    }
+
+    pub fn Dot(&mut this, x: i32, y: i32, size: i32, color: u32) {
+        let pixels = unsafe { this.words.Data() as *mut u16 };
+        let top = if y - size / 2 < CANVAS_TOP { CANVAS_TOP } else { y - size / 2 };
+        let left = if x - size / 2 < 0 { 0 } else { x - size / 2 };
+        let bottom = if y - size / 2 + size > GRAPHICS_HEIGHT as i32 { GRAPHICS_HEIGHT as i32 } else { y - size / 2 + size };
+        let right = if x - size / 2 + size > GRAPHICS_WIDTH as i32 { GRAPHICS_WIDTH as i32 } else { x - size / 2 + size };
+
+        for row in top..bottom {
+            for column in left..right {
+                unsafe { pixels[(row as u32 * GRAPHICS_WIDTH + column as u32) as usize] = color as u16; }
+            }
+        }
+    }
+
+    pub fn Stroke(&mut this, x0: i32, y0: i32, x1: i32, y1: i32, size: i32, color: u32) {
+        let dx = if x1 > x0 { x1 - x0 } else { x0 - x1 };
+        let dy = if y1 > y0 { y0 - y1 } else { y1 - y0 };
+        let step_x = if x0 < x1 { 1 } else { -1 };
+        let step_y = if y0 < y1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+
+        loop {
+            this.Dot(x, y, size, color);
+
+            if x == x1 && y == y1 {
+                break;
+            }
+
+            let twice = 2 * error;
+
+            if twice >= dy {
+                error += dy;
+                x += step_x;
+            }
+
+            if twice <= dx {
+                error += dx;
+                y += step_y;
+            }
+        }
+    }
+}
+
+fn ShowStatus(size: i32) {
+    Write("\x1B[1;1H PAINT  brush " + String::FromInteger(size as u32) + "  left draw  right erase  wheel/+- size  c clear  q quit\x1B[K");
+}
+
+fn Outline(screen: &mut Screen, x: i32, y: i32, size: i32, color: u32) {
+    let left = x - size / 2 - 1;
+    let top = y - size / 2 - 1;
+    let right = left + size + 1;
+    let bottom = top + size + 1;
+    screen.Line(left, top, right, top, color);
+    screen.Line(right, top, right, bottom, color);
+    screen.Line(right, bottom, left, bottom, color);
+    screen.Line(left, bottom, left, top, color);
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+
+    if !screen.Open(GRAPHICS_WITH_TEXT) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    let mut palette = Vector<u32>();
+    palette.PushBack(Rgb(0, 0, 0));
+    palette.PushBack(Rgb(255, 255, 255));
+    palette.PushBack(Rgb(128, 128, 128));
+    palette.PushBack(Rgb(200, 40, 40));
+    palette.PushBack(Rgb(255, 120, 40));
+    palette.PushBack(Rgb(255, 220, 40));
+    palette.PushBack(Rgb(120, 220, 60));
+    palette.PushBack(Rgb(30, 140, 60));
+    palette.PushBack(Rgb(40, 200, 200));
+    palette.PushBack(Rgb(40, 120, 255));
+    palette.PushBack(Rgb(30, 40, 160));
+    palette.PushBack(Rgb(150, 70, 220));
+    palette.PushBack(Rgb(255, 110, 200));
+    palette.PushBack(Rgb(140, 90, 50));
+    palette.PushBack(Rgb(250, 210, 170));
+    palette.PushBack(Rgb(60, 60, 70));
+
+    let background = Rgb(20, 22, 30);
+    let mut canvas = Canvas();
+    canvas.Clear(background);
+    let mut input = Input();
+    let mut event = InputEvent();
+    let mut color: usize = 1;
+    let mut size = 6;
+    let (mut last_x, mut last_y) = (-1, -1);
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    input.EnableMouse();
+    input.QueryTerminal(GRAPHICS_WIDTH as i32, GRAPHICS_HEIGHT as i32);
+    ShowStatus(size);
+
+    loop {
+        while input.Next(&mut event) {
+            if event.mouse {
+                if event.wheel != 0 {
+                    size = if size + event.wheel * 2 < 1 { 1 } else if size + event.wheel * 2 > MAXIMUM_BRUSH { MAXIMUM_BRUSH } else { size + event.wheel * 2 };
+                    ShowStatus(size);
+                } else if event.pressed == MOUSE_LEFT && event.y >= TOOLBAR_TOP && event.y < CANVAS_TOP {
+                    color = (event.x / SWATCH_WIDTH) as usize;
+                } else if (event.buttons & (MOUSE_LEFT | MOUSE_RIGHT)) != 0 && event.y >= CANVAS_TOP {
+                    let paint = if (event.buttons & MOUSE_LEFT) != 0 { palette[color] } else { background };
+
+                    if last_x < 0 {
+                        canvas.Dot(event.x, event.y, size, paint);
+                    } else {
+                        canvas.Stroke(last_x, last_y, event.x, event.y, size, paint);
+                    }
+
+                    (last_x, last_y) = (event.x, event.y);
+                }
+
+                if (event.buttons & (MOUSE_LEFT | MOUSE_RIGHT)) == 0 || event.y < CANVAS_TOP {
+                    (last_x, last_y) = (-1, -1);
+                }
+            } else if event.key == 'q' as u32 || event.key == 'Q' as u32 || event.key == 0x18 || event.key == KEY_ESCAPE {
+                input.DisableMouse();
+                screen.Close();
+                Write("\x1B[0m\x1B[2J\x1B[H");
+                return 0;
+            } else if event.key == 'c' as u32 || event.key == 'C' as u32 {
+                canvas.Clear(background);
+            } else if event.key == '+' as u32 || event.key == '=' as u32 {
+                size = if size + 2 > MAXIMUM_BRUSH { MAXIMUM_BRUSH } else { size + 2 };
+                ShowStatus(size);
+            } else if event.key == '-' as u32 {
+                size = if size - 2 < 1 { 1 } else { size - 2 };
+                ShowStatus(size);
+            } else if event.key >= '1' as u32 && event.key <= '9' as u32 {
+                color = (event.key - '1' as u32 + 1) as usize;
+            }
+        }
+
+        screen.Copy(canvas.words.Data());
+
+        for i in 0..SWATCH_COUNT {
+            screen.Fill(i as i32 * SWATCH_WIDTH, TOOLBAR_TOP, SWATCH_WIDTH, SWATCH_HEIGHT, palette[i]);
+        }
+
+        let selected = color as i32 * SWATCH_WIDTH;
+        screen.Fill(selected + 2, TOOLBAR_TOP + SWATCH_HEIGHT - 5, SWATCH_WIDTH - 4, 3, if color == 1 { Rgb(255, 60, 60) } else { Rgb(255, 255, 255) });
+        Outline(&mut screen, input.x, input.y, size, Rgb(255, 255, 255));
+        Outline(&mut screen, input.x, input.y, size + 2, Rgb(0, 0, 0));
+        screen.Present();
+    }
+}

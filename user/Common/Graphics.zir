@@ -1,0 +1,248 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+const SYSTEM_GRAPHICS_SLEEP: u32 = 10;
+const SYSTEM_GRAPHICS_OPEN: u32 = 44;
+const SYSTEM_GRAPHICS_PRESENT: u32 = 45;
+const SYSTEM_GRAPHICS_CLOSE: u32 = 46;
+const SYSTEM_GRAPHICS_FRAME: u32 = 47;
+const SYSTEM_GRAPHICS_YIELD: u32 = 39;
+const SYSTEM_GRAPHICS_SCENE: u32 = 54;
+const SYSTEM_GRAPHICS_COPY: u32 = 55;
+const GRAPHICS_COPY_UNAVAILABLE: u32 = 0;
+const GRAPHICS_COPY_BUSY: u32 = 2;
+pub const GRAPHICS_WIDTH: u32 = 800;
+pub const GRAPHICS_HEIGHT: u32 = 600;
+pub const GRAPHICS_ONLY: u32 = 1;
+pub const GRAPHICS_WITH_TEXT: u32 = 3;
+
+pub fn GraphicsCall(call: u32, argument: u32) -> u32 {
+    let mut result: u32 = 0;
+    unsafe {
+        volatile asm : a7(call), a0(argument) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+    result
+}
+
+fn GraphicsCopyCall(position: u32, size: u32, flags: u32) -> u32 {
+    let mut result: u32 = 0;
+    unsafe {
+        volatile asm : a7(SYSTEM_GRAPHICS_COPY), a0(position), a1(size), a2(flags) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+    result
+}
+
+pub fn Rgb(red: u32, green: u32, blue: u32) -> u32 {
+    ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
+}
+
+pub class Screen {
+    pub pixels: *mut u16 = null,
+    pub frames: u32 = 0,
+    presented: u32 = 0,
+    swapped = false;
+
+    pub fn Open(&mut this, mode: u32) -> bool {
+        unsafe { this.pixels = GraphicsCall(SYSTEM_GRAPHICS_OPEN, mode) as *mut u16; }
+        this.swapped = false;
+        this.pixels != null
+    }
+
+    pub fn Swap(&mut this) {
+        unsafe { this.pixels = GraphicsCall(SYSTEM_GRAPHICS_PRESENT, 0) as *mut u16; }
+        this.presented = GraphicsCall(SYSTEM_GRAPHICS_FRAME, 0);
+        this.swapped = true;
+        this.frames += 1;
+    }
+
+    pub fn WaitReady(&this) {
+        while this.swapped && GraphicsCall(SYSTEM_GRAPHICS_FRAME, 0) == this.presented {
+            GraphicsCall(SYSTEM_GRAPHICS_YIELD, 0);
+        }
+    }
+
+    pub fn Present(&mut this) {
+        unsafe { this.pixels = GraphicsCall(SYSTEM_GRAPHICS_PRESENT, 0) as *mut u16; }
+        let frame = GraphicsCall(SYSTEM_GRAPHICS_FRAME, 0);
+
+        while GraphicsCall(SYSTEM_GRAPHICS_FRAME, 0) == frame {
+            GraphicsCall(SYSTEM_GRAPHICS_SLEEP, 1);
+        }
+
+        this.frames += 1;
+    }
+
+    pub fn Close(&mut this) {
+        GraphicsCall(SYSTEM_GRAPHICS_CLOSE, 0);
+        this.pixels = null;
+    }
+
+    pub fn Scene(&mut this) -> *mut u16 {
+        unsafe { GraphicsCall(SYSTEM_GRAPHICS_SCENE, 0) as *mut u16 }
+    }
+
+    pub fn CanCopy(&mut this) -> bool {
+        GraphicsCopyCall(0, 0, 0) != GRAPHICS_COPY_UNAVAILABLE
+    }
+
+    pub fn CopyScene(&mut this, x: i32, y: i32, width: i32, height: i32, first: bool) -> bool {
+        loop {
+            let result = GraphicsCopyCall((x as u32) | ((y as u32) << 16), (width as u32) | ((height as u32) << 16), if first { 1 } else { 0 });
+
+            if result != GRAPHICS_COPY_BUSY {
+                return result != GRAPHICS_COPY_UNAVAILABLE;
+            }
+
+            GraphicsCall(SYSTEM_GRAPHICS_YIELD, 0);
+        }
+    }
+
+    pub fn WaitCopies(&mut this) {
+        while GraphicsCopyCall(0, 0, 0) == GRAPHICS_COPY_BUSY {
+            GraphicsCall(SYSTEM_GRAPHICS_YIELD, 0);
+        }
+    }
+
+    pub fn Clear(&mut this, color: u32) {
+        let pair = (color & 0xFFFF) | ((color & 0xFFFF) << 16);
+        let mut words = unsafe { this.pixels as *mut u32 };
+        let mut count = GRAPHICS_WIDTH * GRAPHICS_HEIGHT / 2;
+
+        while count > 0 {
+            unsafe {
+                words[0] = pair;
+                words[1] = pair;
+                words[2] = pair;
+                words[3] = pair;
+                words[4] = pair;
+                words[5] = pair;
+                words[6] = pair;
+                words[7] = pair;
+            }
+            words += 8;
+            count -= 8;
+        }
+    }
+
+    pub fn Copy(&mut this, mut source: *u32) {
+        let mut words = unsafe { this.pixels as *mut u32 };
+        let mut count = GRAPHICS_WIDTH * GRAPHICS_HEIGHT / 2;
+
+        while count > 0 {
+            unsafe {
+                words[0] = source[0];
+                words[1] = source[1];
+                words[2] = source[2];
+                words[3] = source[3];
+                words[4] = source[4];
+                words[5] = source[5];
+                words[6] = source[6];
+                words[7] = source[7];
+            }
+            words += 8;
+            source += 8;
+            count -= 8;
+        }
+    }
+
+    pub fn Pixel(&mut this, x: i32, y: i32, color: u32) {
+        if x >= 0 && y >= 0 && x < GRAPHICS_WIDTH as i32 && y < GRAPHICS_HEIGHT as i32 {
+            unsafe { this.pixels[(y as u32 * GRAPHICS_WIDTH + x as u32) as usize] = color as u16; }
+        }
+    }
+
+    pub fn Line(&mut this, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+        let dx = if x1 > x0 { x1 - x0 } else { x0 - x1 };
+        let dy = if y1 > y0 { y0 - y1 } else { y1 - y0 };
+        let step_x = if x0 < x1 { 1 } else { -1 };
+        let step_y = if y0 < y1 { 1 } else { -1 };
+        let mut error = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+
+        loop {
+            this.Pixel(x, y, color);
+
+            if x == x1 && y == y1 {
+                break;
+            }
+
+            let twice = 2 * error;
+
+            if twice >= dy {
+                error += dy;
+                x += step_x;
+            }
+
+            if twice <= dx {
+                error += dx;
+                y += step_y;
+            }
+        }
+    }
+
+    pub fn Fill(&mut this, x: i32, y: i32, width: i32, height: i32, color: u32) {
+        let left = if x < 0 { 0 } else { x };
+        let top = if y < 0 { 0 } else { y };
+        let right = if x + width > GRAPHICS_WIDTH as i32 { GRAPHICS_WIDTH as i32 } else { x + width };
+        let bottom = if y + height > GRAPHICS_HEIGHT as i32 { GRAPHICS_HEIGHT as i32 } else { y + height };
+
+        if left >= right || top >= bottom {
+            return;
+        }
+
+        let pair = (color & 0xFFFF) | ((color & 0xFFFF) << 16);
+
+        for row in top..bottom {
+            let mut pixel = this.pixels;
+            pixel += (row as u32 * GRAPHICS_WIDTH + left as u32) as usize;
+            let mut remaining = right - left;
+
+            if (left & 1) != 0 {
+                unsafe { pixel[0] = color as u16; }
+                pixel += 1;
+                remaining -= 1;
+            }
+
+            let mut words = unsafe { pixel as *mut u32 };
+
+            while remaining >= 8 {
+                unsafe {
+                    words[0] = pair;
+                    words[1] = pair;
+                    words[2] = pair;
+                    words[3] = pair;
+                }
+                words += 4;
+                remaining -= 8;
+            }
+
+            while remaining >= 2 {
+                unsafe { words[0] = pair; }
+                words += 1;
+                remaining -= 2;
+            }
+
+            if remaining > 0 {
+                let last = unsafe { words as *mut u16 };
+                unsafe { last[0] = color as u16; }
+            }
+        }
+    }
+}

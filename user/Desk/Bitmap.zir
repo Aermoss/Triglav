@@ -1,0 +1,135 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::File;
+use Common::Draw::{Color, Surface};
+use Common::GUI::{Affordable, TITLE_HEIGHT};
+
+const BITMAP_PIXELS: i32 = 640 * 480;
+const BITMAP_HEADER: usize = 66;
+
+fn ReadLittle(bytes: &Vector<u8>, offset: usize, count: usize) -> u32 {
+    let mut value: u32 = 0;
+
+    for i in 0..count {
+        value |= (bytes[offset + i] as u32) << (8 * i as u32);
+    }
+
+    value
+}
+
+fn StoreLittle(bytes: &mut Vector<u8>, offset: usize, value: u32, count: usize) {
+    for i in 0..count {
+        bytes[offset + i] = ((value >> (8 * i as u32)) & 0xFF) as u8;
+    }
+}
+
+pub fn LoadBitmap(path: &String, image: &mut Surface) -> String {
+    let bytes = match File::ReadBytes(path) {
+        Ok(data) => data,
+        Err(_error) => {
+            return "Cannot read the file.".ToString();
+        }
+    };
+
+    if bytes.Length() < 54 || bytes[0] != b'B' || bytes[1] != b'M' {
+        return "This is not a BMP image.".ToString();
+    }
+
+    let offset = ReadLittle(&bytes, 10, 4) as usize;
+    let width = ReadLittle(&bytes, 18, 4) as i32;
+    let raw_height = ReadLittle(&bytes, 22, 4) as i32;
+    let depth = ReadLittle(&bytes, 28, 2) as i32;
+    let compression = ReadLittle(&bytes, 30, 4);
+    let top_down = raw_height < 0;
+    let height = if top_down { -raw_height } else { raw_height };
+
+    if width <= 0 || height <= 0 || width * height > BITMAP_PIXELS || (depth != 16 && depth != 24 && depth != 32) || (compression != 0 && compression != 3) {
+        return "Only uncompressed 16, 24 and 32-bit BMP images up to 640x480 are shown.".ToString();
+    }
+
+    let stride = ((width * depth + 31) / 32 * 4) as usize;
+
+    if offset + stride * height as usize > bytes.Length() || !Affordable(width + 2, height + TITLE_HEIGHT + 1) {
+        return "The image is too large or cut short.".ToString();
+    }
+
+    let five_six_five = depth == 16 && compression == 3;
+    image.Allocate(width, height);
+
+    for y in 0..height {
+        let row = offset + stride * (if top_down { y } else { height - 1 - y }) as usize;
+        let target = image.At(0, y);
+
+        for x in 0..width {
+            let color = if depth == 16 {
+                let value = ReadLittle(&bytes, row + x as usize * 2, 2);
+                if five_six_five { value } else { ((value & 0x7C00) << 1) | ((value & 0x03E0) << 1) | (value & 0x001F) }
+            } else {
+                let base = row + x as usize * (depth / 8) as usize;
+                Color(bytes[base + 2] as u32, bytes[base + 1] as u32, bytes[base] as u32)
+            };
+
+            unsafe { target[x as usize] = color as u16; }
+        }
+    }
+
+    String()
+}
+
+pub fn SaveBitmap(path: &String, image: &Surface) -> bool {
+    let stride = ((image.width * 2 + 3) / 4 * 4) as usize;
+    let size = stride * image.height as usize;
+    let mut bytes = Vector<u8>();
+    bytes.Resize(BITMAP_HEADER + size);
+    bytes[0] = b'B';
+    bytes[1] = b'M';
+    StoreLittle(&mut bytes, 2, (BITMAP_HEADER + size) as u32, 4);
+    StoreLittle(&mut bytes, 6, 0, 4);
+    StoreLittle(&mut bytes, 10, BITMAP_HEADER as u32, 4);
+    StoreLittle(&mut bytes, 14, 40, 4);
+    StoreLittle(&mut bytes, 18, image.width as u32, 4);
+    StoreLittle(&mut bytes, 22, image.height as u32, 4);
+    StoreLittle(&mut bytes, 26, 1, 2);
+    StoreLittle(&mut bytes, 28, 16, 2);
+    StoreLittle(&mut bytes, 30, 3, 4);
+    StoreLittle(&mut bytes, 34, size as u32, 4);
+    StoreLittle(&mut bytes, 38, 2835, 4);
+    StoreLittle(&mut bytes, 42, 2835, 4);
+    StoreLittle(&mut bytes, 46, 0, 4);
+    StoreLittle(&mut bytes, 50, 0, 4);
+    StoreLittle(&mut bytes, 54, 0xF800, 4);
+    StoreLittle(&mut bytes, 58, 0x07E0, 4);
+    StoreLittle(&mut bytes, 62, 0x001F, 4);
+
+    for y in 0..image.height {
+        let source = image.At(0, image.height - 1 - y);
+        let row = BITMAP_HEADER + stride * y as usize;
+
+        for x in 0..image.width {
+            unsafe { StoreLittle(&mut bytes, row + x as usize * 2, source[x as usize] as u32, 2); }
+        }
+
+        for pad in (image.width as usize * 2)..stride {
+            bytes[row + pad] = 0;
+        }
+    }
+
+    match File::WriteBytes(path, bytes.AsSlice()) {
+        Ok(_value) => true,
+        Err(_error) => false
+    }
+}

@@ -1,0 +1,301 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::{EntryKind, FolderEntry};
+use Common::Draw::{Max, Min};
+use Common::GUI::{COMMAND_LAUNCH, SYSTEM_HEAP_STATISTICS};
+use Common::System::FILE_OK;
+use Common::Widgets::{ICON_FILE, ICON_FOLDER, ICON_PROGRAM, ICON_TEXT};
+
+pub const COMMAND_LAUNCH_FILES: u32 = COMMAND_LAUNCH + 1;
+pub const COMMAND_LAUNCH_FILES_NEW: u32 = COMMAND_LAUNCH + 2;
+pub const COMMAND_LAUNCH_EDITOR: u32 = COMMAND_LAUNCH + 3;
+pub const COMMAND_LAUNCH_EDITOR_NEW: u32 = COMMAND_LAUNCH + 4;
+pub const COMMAND_LAUNCH_DOCUMENT: u32 = COMMAND_LAUNCH + 5;
+pub const COMMAND_LAUNCH_ACTIVITY: u32 = COMMAND_LAUNCH + 6;
+pub const COMMAND_LAUNCH_ABOUT: u32 = COMMAND_LAUNCH + 7;
+pub const COMMAND_LAUNCH_TERMINAL: u32 = COMMAND_LAUNCH + 8;
+pub const COMMAND_LAUNCH_PAINT: u32 = COMMAND_LAUNCH + 9;
+pub const COMMAND_LAUNCH_PROGRAMS: u32 = COMMAND_LAUNCH + 10;
+pub const COMMAND_LAUNCH_RUN: u32 = COMMAND_LAUNCH + 11;
+pub const COMMAND_LAUNCH_DESKTOP: u32 = COMMAND_LAUNCH + 12;
+pub const COMMAND_LAUNCH_SNAKE: u32 = COMMAND_LAUNCH + 13;
+pub const COMMAND_LAUNCH_MINES: u32 = COMMAND_LAUNCH + 14;
+pub const COMMAND_LAUNCH_PAINT_NEW: u32 = COMMAND_LAUNCH + 15;
+pub const CONTROL_A: u32 = 0x01;
+pub const CONTROL_C: u32 = 0x03;
+pub const CONTROL_O: u32 = 0x0F;
+pub const CONTROL_S: u32 = 0x13;
+pub const CONTROL_V: u32 = 0x16;
+pub const CONTROL_X: u32 = 0x18;
+pub const CONTROL_B: u32 = 0x02;
+pub const CONTROL_F: u32 = 0x06;
+pub const CONTROL_G: u32 = 0x07;
+pub const CONTROL_R: u32 = 0x12;
+pub const CONTROL_N: u32 = 0x0E;
+pub const CONTROL_Z: u32 = 0x1A;
+const SYSTEM_MOVE: u32 = 23;
+const SYSTEM_COPY: u32 = 24;
+const SYSTEM_KILL: u32 = 27;
+const SYSTEM_LIST_PROCESSES: u32 = 28;
+const SYSTEM_DISK_STATISTICS: u32 = 30;
+const MAX_PROCESSES: u32 = 32;
+const PROCESS_CURRENT: u32 = 4;
+pub const PROCESS_THREAD: u32 = 8;
+const KILOBYTE: u32 = 1024;
+const MEGABYTE: u32 = 1024 * 1024;
+
+pub struct DiskStatistics {
+    pub total: u32,
+    pub free: u32,
+    pub bytes: u32
+}
+
+struct HeapStatistics {
+    pub used: u32,
+    pub free: u32,
+    pub largest: u32
+}
+
+struct ProcessRecord {
+    pub id: u32,
+    pub state: u32,
+    pub ticks: u32,
+    pub flags: u32,
+    pub stack_bottom: u32,
+    pub name: [u8; 32]
+}
+
+pub fn GetDiskStatistics(statistics: &mut DiskStatistics) -> u32 {
+    let mut result: u32 = 0;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_DISK_STATISTICS), a0(statistics as *mut DiskStatistics) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+
+    result
+}
+
+pub fn GetHeapStatistics() -> HeapStatistics {
+    let mut statistics: HeapStatistics = undefined;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_HEAP_STATISTICS), a0(&mut statistics as *mut HeapStatistics) -> {
+            ecall
+        } : memory;
+    }
+
+    statistics
+}
+
+pub fn ListProcesses() -> Vector<ProcessRecord> {
+    let mut records: [ProcessRecord; 32] = undefined;
+    let mut count: u32 = 0;
+    let mut result: u32 = 0;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_LIST_PROCESSES), a0(&mut records[0] as *mut ProcessRecord), a1(MAX_PROCESSES), a2(&mut count as *mut u32) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+
+    let mut processes = Vector<ProcessRecord>();
+
+    if result == FILE_OK {
+        for i in 0..count {
+            processes.PushBack(records[i as usize]);
+        }
+    }
+
+    processes
+}
+
+pub fn ProcessState(record: &ProcessRecord) -> &str {
+    match record.state {
+        1 => if (record.flags & PROCESS_CURRENT) != 0 { "Running" } else { "Ready" },
+        2 => "Sleeping",
+        3 => "Waiting",
+        4 => "Waiting",
+        5 => "Crashed",
+        6 => "Loading",
+        7 => "Exiting",
+        8 => "Blocked",
+        _ => "Unknown"
+    }
+}
+
+pub fn KillProcess(process: u32) -> u32 {
+    let mut result: u32 = 0;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_KILL), a0(process) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+
+    result
+}
+
+pub fn MovePath(source: &String, destination: &String) -> u32 {
+    let mut result: u32 = 0;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_MOVE), a0(source.Data()), a1(destination.Data()) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+
+    result
+}
+
+pub fn CopyPath(source: &String, destination: &String) -> u32 {
+    let mut result: u32 = 0;
+
+    unsafe {
+        volatile asm : a7(SYSTEM_COPY), a0(source.Data()), a1(destination.Data()) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+
+    result
+}
+
+pub fn PathJoin(folder: &String, name: &String) -> String {
+    if folder.EndsWith('/') { folder + name } else { folder + "/" + name }
+}
+
+pub fn PathParent(path: &String) -> String {
+    let mut index = path.Length() as i32 - 1;
+
+    while index > 0 && path[index as usize] != b'/' {
+        index -= 1;
+    }
+
+    if index <= 0 { "/".ToString() } else { path.SubString(0, index as usize) }
+}
+
+pub fn PathName(path: &String) -> String {
+    let mut index = path.Length() as i32 - 1;
+
+    while index >= 0 && path[index as usize] != b'/' {
+        index -= 1;
+    }
+
+    path.SubString((index + 1) as usize)
+}
+
+fn LowerByte(value: u8) -> u8 {
+    if value >= b'A' && value <= b'Z' { value + 32 } else { value }
+}
+
+fn NameBefore(a: &String, b: &String) -> bool {
+    let length = Min(a.Length() as i32, b.Length() as i32);
+
+    for i in 0..length {
+        let (x, y) = (LowerByte(a[i as usize]), LowerByte(b[i as usize]));
+
+        if x != y {
+            return x < y;
+        }
+    }
+
+    a.Length() < b.Length()
+}
+
+fn EntryBefore(a: &FolderEntry, b: &FolderEntry) -> bool {
+    let (folder_a, folder_b) = (a.kind == EntryKind::Folder, b.kind == EntryKind::Folder);
+
+    if folder_a != folder_b {
+        return folder_a;
+    }
+
+    NameBefore(&a.name, &b.name)
+}
+
+pub fn SortEntries(entries: &mut Vector<FolderEntry>) {
+    let count = entries.Length();
+
+    for i in 1..count {
+        let mut j = i;
+
+        while j > 0 && EntryBefore(&entries[j], &entries[j - 1]) {
+            let item = entries.RemoveAt(j);
+            entries.Insert(j - 1, item);
+            j -= 1;
+        }
+    }
+}
+
+pub fn HasExtension(name: &String, extension: &str) -> bool {
+    name.ToLower().EndsWith(extension)
+}
+
+pub fn FileKind(folder: &String, name: &String) -> u32 {
+    let text = HasExtension(name, ".txt") || HasExtension(name, ".md") || HasExtension(name, ".zir") || HasExtension(name, ".s") ||
+        HasExtension(name, ".c") || HasExtension(name, ".h") || HasExtension(name, ".log") || HasExtension(name, ".cfg") || HasExtension(name, ".ini") ||
+        HasExtension(name, ".json") || HasExtension(name, ".toml") || HasExtension(name, ".sh");
+
+    if text {
+        ICON_TEXT
+    } else if (folder == "/bin" || folder.EndsWith("/bin")) && !name.Contains('.') {
+        ICON_PROGRAM
+    } else {
+        ICON_FILE
+    }
+}
+
+pub fn IsGraphicsProgram(name: &String) -> bool {
+    name == "paint" || name == "plasma" || name == "mandel" || name == "life" || name == "fire" || name == "stars" || name == "raycast" || name == "trace" || name == "desk"
+}
+
+pub fn KindName(kind: u32) -> &str {
+    match kind {
+        ICON_FOLDER => "Folder",
+        ICON_PROGRAM => "Program",
+        ICON_TEXT => "Text",
+        _ => "Document"
+    }
+}
+
+pub fn ClusterKilobytes(clusters: u32, bytes: u32) -> u32 {
+    if bytes >= KILOBYTE { clusters * (bytes / KILOBYTE) } else { clusters / Max((KILOBYTE / Max(bytes as i32, 1) as u32) as i32, 1) as u32 }
+}
+
+pub fn FormatKilobytes(kilobytes: u32) -> String {
+    if kilobytes < 4 * MEGABYTE { FormatSize(kilobytes * KILOBYTE) } else { String::FromInteger(kilobytes / MEGABYTE) + " GB" }
+}
+
+pub fn FormatSize(bytes: u32) -> String {
+    if bytes < KILOBYTE {
+        String::FromInteger(bytes) + " bytes"
+    } else if bytes < MEGABYTE {
+        String::FromInteger((bytes + KILOBYTE - 1) / KILOBYTE) + " KB"
+    } else {
+        let tenths = (bytes / (MEGABYTE / 10)) % 10;
+        String::FromInteger(bytes / MEGABYTE) + "." + String::FromInteger(tenths) + " MB"
+    }
+}
+
+pub fn FormatDuration(milliseconds: u32) -> String {
+    let seconds = milliseconds / 1000;
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let pad = if minutes % 60 < 10 { ":0" } else { ":" };
+    let pad_seconds = if seconds % 60 < 10 { ":0" } else { ":" };
+    String::FromInteger(hours) + pad + String::FromInteger(minutes % 60) + pad_seconds + String::FromInteger(seconds % 60)
+}

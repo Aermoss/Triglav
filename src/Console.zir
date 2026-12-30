@@ -14,33 +14,42 @@
  * limitations under the License.
  */
 
-#[include "src/Devices.zir", "src/Process.zir", "src/Video.zir" : *]
+use src::Devices::console_uart;
+use src::Process::{ForegroundProcesses, WaitForInput, WakeIdleCores, WakeWaitingProcesses};
+use src::Trap::{DisableInterrupts, RestoreInterrupts};
+use src::UART::{UARTHasByte, UARTRead, UARTWrite};
+use src::Video::ScreenCharacter;
 
-const BAUD_RATE: u32 = 115200;
+pub const BAUD_RATE: u32 = 115200;
 
-fn WriteCharacter(character: i8) {
-    UARTWrite(&console_uart, character as u8);
+fn WriteCharacter(character: u8) {
+    if KeepInput() {
+        WakeWaitingProcesses();
+        WakeIdleCores();
+    }
+
+    unsafe { UARTWrite(&console_uart, character); }
     ScreenCharacter(character);
 }
 
-fn Write(mut string: *i8) {
-    while *string != '\0' {
-        WriteCharacter(*string);
+pub fn Write(mut string: *u8) {
+    while unsafe { *string != b'\0' } {
+        unsafe { WriteCharacter(*string); }
         string += 1;
     }
 }
 
-fn WriteLine(string: *i8) {
+pub fn WriteLine(string: *u8) {
     Write(string);
-    WriteCharacter('\n');
+    WriteCharacter(b'\n');
 }
 
-fn WriteInteger(value: u32) {
+pub fn WriteInteger(value: u32) {
     if value >= 10 {
         WriteInteger(value / 10);
     }
 
-    WriteCharacter(48 + (value % 10) as i8);
+    WriteCharacter(48 + (value % 10) as u8);
 }
 
 fn WriteHexadecimalDigits(value: u32, digits: u32) {
@@ -51,43 +60,71 @@ fn WriteHexadecimalDigits(value: u32, digits: u32) {
         let nibble = ((value >> (i * 4)) & 0xF) as u8;
 
         if nibble < 10 {
-            WriteCharacter('0' + nibble as i8);
+            WriteCharacter(b'0' + nibble);
         } else {
-            WriteCharacter('A' + (nibble as i8 - 10));
+            WriteCharacter(b'A' + (nibble - 10));
         }
     }
 }
 
-fn WriteHexadecimal(value: u32) {
+pub fn WriteHexadecimal(value: u32) {
     Write("0x");
     WriteHexadecimalDigits(value, 8);
 }
 
-const RECEIVE_BUFFER_SIZE: u32 = 256;
-const INTERRUPT_KEY: i8 = '\x03';
+const RECEIVE_BUFFER_SIZE: u32 = 1024;
+const INTERRUPT_KEY: u8 = b'\x03';
 
-static mut receive_buffer: [i8; 256];
+static mut receive_buffer: [u8; 1024];
 static mut receive_head: u32 = 0;
 static mut receive_tail: u32 = 0;
+static mut interrupt_requested: bool = false;
 
-fn ReceiveCharacter() -> i8 {
-    UARTRead(&console_uart) as i8
+fn ReceiveCharacter() -> u8 {
+    unsafe { UARTRead(&console_uart) }
 }
 
-fn StoreCharacter(character: i8) {
-    let next = (receive_head + 1) & (RECEIVE_BUFFER_SIZE - 1);
+fn StoreCharacter(character: u8) {
+    let next = unsafe { (receive_head + 1) & (RECEIVE_BUFFER_SIZE - 1) };
 
-    if next != receive_tail {
-        receive_buffer[receive_head as usize] = character;
-        receive_head = next;
+    if unsafe { next != receive_tail } {
+        unsafe {
+            receive_buffer[receive_head as usize] = character;
+            receive_head = next;
+        }
     }
 }
 
-fn HasCharacter() -> bool {
-    receive_head != receive_tail
+pub fn KeepInput() -> bool {
+    let state = DisableInterrupts();
+    let mut stored = false;
+
+    while unsafe { UARTHasByte(&console_uart) } {
+        let character = ReceiveCharacter();
+
+        if character == INTERRUPT_KEY && ForegroundProcesses() != 0 {
+            unsafe { interrupt_requested = true; }
+        } else {
+            StoreCharacter(character);
+            stored = true;
+        }
+    }
+
+    RestoreInterrupts(state);
+    stored
 }
 
-fn ReadCharacter() -> i8 {
+pub fn TakeInterruptRequest() -> bool {
+    let requested = unsafe { interrupt_requested && ForegroundProcesses() != 0 };
+    unsafe { interrupt_requested = false; }
+    requested
+}
+
+pub fn HasCharacter() -> bool {
+    unsafe { receive_head != receive_tail }
+}
+
+pub fn ReadCharacter() -> u8 {
     let state = DisableInterrupts();
 
     while !HasCharacter() {
@@ -95,14 +132,50 @@ fn ReadCharacter() -> i8 {
     }
 
     RestoreInterrupts(state);
-    let character = receive_buffer[receive_tail as usize];
-    receive_tail = (receive_tail + 1) & (RECEIVE_BUFFER_SIZE - 1);
+    let character = unsafe { receive_buffer[receive_tail as usize] };
+    unsafe { receive_tail = (receive_tail + 1) & (RECEIVE_BUFFER_SIZE - 1); }
     character
 }
 
-fn WriteBuffer(buffer: *i8, length: usize) -> isize {
+fn StopAt(file: *u8, line: u32) -> ! {
+    Write(" (");
+    Write(file);
+    Write(":");
+    WriteInteger(line);
+    WriteLine(").");
+    loop {}
+}
+
+@nomangle
+fn __zircon_bounds_panic(index: usize, length: usize, file: *u8, line: u32, _column: u32) -> ! {
+    Write("Kernel index ");
+    WriteInteger(index as u32);
+    Write(" is out of bounds, the length is ");
+    WriteInteger(length as u32);
+    StopAt(file, line)
+}
+
+@nomangle
+fn __zircon_division_panic(zero: bool, file: *u8, line: u32, _column: u32) -> ! {
+    Write(if zero { "Kernel division by zero" } else { "Kernel division overflow" });
+    StopAt(file, line)
+}
+
+@nomangle
+fn __zircon_match_panic(file: *u8, line: u32, _column: u32) -> ! {
+    Write("Kernel value is not a member of its enum");
+    StopAt(file, line)
+}
+
+@nomangle
+fn __zircon_call_panic(file: *u8, line: u32, _column: u32) -> ! {
+    Write("Kernel call of a null function pointer");
+    StopAt(file, line)
+}
+
+pub fn WriteBuffer(buffer: *u8, length: usize) -> isize {
     for i in 0..length {
-        WriteCharacter(buffer[i]);
+        unsafe { WriteCharacter(buffer[i]); }
     }
 
     length as isize

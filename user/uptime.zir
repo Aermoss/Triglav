@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::io::WriteLine;
+use Common::System::GetSystemInformation;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     let info = GetSystemInformation();
     WriteLine(String::FromInteger(info.uptime) + " ms, " + String::FromInteger(info.ticks) + " timer ticks");
     0

@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
-#[include "src/Memory.zir", "src/Paging.zir", "src/Process.zir", "src/FileSystem.zir" : *]
+use src::FileSystem::{FindFile, ReadFileRange};
+use src::Paging::*;
+use src::Process::{NO_PROCESS, ProcessState, ReleaseProcess, SpawnUser, processes};
+use src::Trap::{DisableInterrupts, RestoreInterrupts};
+use src::Volume::*;
 
 const EXECUTABLE_MAGIC: u32 = 0x45584553;
 const EXECUTABLE_STACK_SIZE: u32 = 256 * 1024;
@@ -30,20 +34,20 @@ struct ExecutableHeader {
     pub relocation_count: u32
 }
 
-fn SpawnExecutable(file: *mut FileInfo, arguments: *i8, process: *mut u32) -> ExecutableError {
+fn SpawnExecutable(file: &mut FileInfo, arguments: *u8, process: &mut u32) -> ExecutableError {
     let header_size = size_of<ExecutableHeader>() as u32;
 
-    if file == null || file->size < header_size || (file->size & 3) != 0 {
+    if file.size < header_size || (file.size & 3) != 0 {
         return ExecutableError::InvalidFormat;
     }
 
-    let mut header: ExecutableHeader;
+    let mut header: ExecutableHeader = undefined;
 
-    if ReadFileRange(file, 0, &mut header as *mut u8, header_size) != header_size {
+    if unsafe { ReadFileRange(file, 0, &mut header as *mut u8, header_size) != header_size } {
         return ExecutableError::InvalidFormat;
     }
 
-    let payload_words = (file->size - header_size) / 4;
+    let payload_words = (file.size - header_size) / 4;
 
     if header.magic != EXECUTABLE_MAGIC || header.code_words == 0 || header.code_words > payload_words {
         return ExecutableError::InvalidFormat;
@@ -60,7 +64,7 @@ fn SpawnExecutable(file: *mut FileInfo, arguments: *i8, process: *mut u32) -> Ex
     }
 
     let interrupts = DisableInterrupts();
-    let id = SpawnUser(FileName(file as *FileInfo), arguments, USER_IMAGE_START + header.entry);
+    let id = SpawnUser(FileName(file), arguments, USER_IMAGE_START + header.entry);
 
     if id == NO_PROCESS {
         RestoreInterrupts(interrupts);
@@ -75,22 +79,22 @@ fn SpawnExecutable(file: *mut FileInfo, arguments: *i8, process: *mut u32) -> Ex
         return error;
     }
 
-    processes[id as usize].state = ProcessState::Ready;
+    unsafe { processes[id as usize].state = ProcessState::Ready; }
     RestoreInterrupts(interrupts);
     *process = id;
     ExecutableError::None
 }
 
-fn LoadImage(id: u32, file: *mut FileInfo, header: *ExecutableHeader) -> ExecutableError {
+fn LoadImage(id: u32, file: &mut FileInfo, header: &ExecutableHeader) -> ExecutableError {
     let header_size = size_of<ExecutableHeader>() as u32;
-    let code_size = header->code_words * 4;
+    let code_size = header.code_words * 4;
     let root = CreateAddressSpace(id);
 
     if root == 0 {
         return ExecutableError::OutOfMemory;
     }
 
-    processes[id as usize].page_table = root;
+    unsafe { processes[id as usize].page_table = root; }
 
     if !MapRange(id, root, USER_IMAGE_START, code_size, PTE_WRITE | PTE_EXECUTE) || !MapRange(id, root, USER_STACK_TOP - EXECUTABLE_STACK_SIZE, EXECUTABLE_STACK_SIZE, PTE_WRITE) {
         return ExecutableError::OutOfMemory;
@@ -100,7 +104,7 @@ fn LoadImage(id: u32, file: *mut FileInfo, header: *ExecutableHeader) -> Executa
 
     while offset < code_size {
         let count = if code_size - offset < PAGE_SIZE { code_size - offset } else { PAGE_SIZE };
-        let page = Translate(root, USER_IMAGE_START + offset, true) as *mut u8;
+        let page = unsafe { Translate(root, USER_IMAGE_START + offset, true) as *mut u8 };
 
         if ReadFileRange(file, header_size + offset, page, count) != count {
             return ExecutableError::InvalidFormat;
@@ -110,30 +114,27 @@ fn LoadImage(id: u32, file: *mut FileInfo, header: *ExecutableHeader) -> Executa
     }
 
     let relocation_start = header_size + code_size;
-    let mut batch: [u32; 64];
+    let mut batch: [u32; 64] = undefined;
     let mut i: u32 = 0;
 
-    while i < header->relocation_count {
-        let remaining = header->relocation_count - i;
+    while i < header.relocation_count {
+        let remaining = header.relocation_count - i;
         let count = if remaining < 64 { remaining } else { 64 };
         let bytes = count * 4;
 
-        if ReadFileRange(file, relocation_start + i * 4, &mut batch[0] as *mut u8, bytes) != bytes {
+        if unsafe { ReadFileRange(file, relocation_start + i * 4, &mut batch[0] as *mut u8, bytes) != bytes } {
             return ExecutableError::InvalidFormat;
         }
 
-        let mut j: u32 = 0;
-
-        while j < count {
+        for j in 0..count {
             let target = batch[j as usize];
 
             if target >= code_size || (target & 3) != 0 {
                 return ExecutableError::InvalidFormat;
             }
 
-            let word = Translate(root, USER_IMAGE_START + target, true) as *mut u32;
-            *word += USER_IMAGE_START;
-            j += 1;
+            let word = unsafe { Translate(root, USER_IMAGE_START + target, true) as *mut u32 };
+            unsafe { *word += USER_IMAGE_START; }
         }
 
         i += count;
@@ -142,11 +143,11 @@ fn LoadImage(id: u32, file: *mut FileInfo, header: *ExecutableHeader) -> Executa
     ExecutableError::None
 }
 
-fn ExecuteFile(path: *i8, command_line: *i8, process: *mut u32) -> u32 {
+pub fn ExecuteFile(path: *u8, command_line: *u8, process: &mut u32) -> u32 {
     let arguments = if command_line != null { command_line } else { path };
     let mut length: usize = 0;
 
-    while arguments[length] != '\0' {
+    while unsafe { arguments[length] != b'\0' } {
         length += 1;
 
         if length > 127 {
@@ -154,7 +155,7 @@ fn ExecuteFile(path: *i8, command_line: *i8, process: *mut u32) -> u32 {
         }
     }
 
-    let mut file: FileInfo;
+    let mut file: FileInfo = undefined;
     let code = FindFile(path, &mut file);
 
     if code != FILE_OK {

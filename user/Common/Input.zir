@@ -1,0 +1,349 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{TriglavConsoleRead, Write};
+use std::time::TriglavUptimeMilliseconds;
+
+const SYSTEM_INPUT_SLEEP: u32 = 10;
+const SYSTEM_INPUT_PENDING: u32 = 43;
+const SYSTEM_CONSOLE_MODE: u32 = 53;
+const KEY_NONE: u32 = 0;
+pub const KEY_UP: u32 = 0x100;
+pub const KEY_DOWN: u32 = 0x101;
+pub const KEY_RIGHT: u32 = 0x102;
+pub const KEY_LEFT: u32 = 0x103;
+pub const KEY_DELETE: u32 = 0x104;
+pub const KEY_HOME: u32 = 0x105;
+pub const KEY_END: u32 = 0x106;
+pub const KEY_PAGE_UP: u32 = 0x107;
+pub const KEY_PAGE_DOWN: u32 = 0x108;
+pub const KEY_ESCAPE: u32 = 0x1B;
+pub const MOUSE_LEFT: u32 = 1;
+const MOUSE_MIDDLE: u32 = 2;
+pub const MOUSE_RIGHT: u32 = 4;
+const INPUT_NUMBERS: usize = 4;
+const ESCAPE_WAIT_MS: u32 = 20;
+const QUIET_ROUNDS: u32 = 4;
+const INPUT_NORMAL: u32 = 0;
+const INPUT_ESCAPE: u32 = 1;
+const INPUT_SEQUENCE: u32 = 2;
+const INPUT_PARAMETERS: u32 = 3;
+const INPUT_SKIP: u32 = 4;
+const PIXELS_UNKNOWN: u32 = 0xFF;
+const MODE_SET: u32 = 1;
+const MODE_ALWAYS_SET: u32 = 3;
+const PIXEL_MODE: u32 = 1016;
+const WINDOW_PIXELS_REPLY: u32 = 4;
+const WINDOW_CELLS_REPLY: u32 = 8;
+const FALLBACK_COLUMNS: i32 = 100;
+const FALLBACK_ROWS: i32 = 37;
+
+pub fn InputPending() -> bool {
+    let mut result: u32 = 0;
+    unsafe {
+        volatile asm : a7(SYSTEM_INPUT_PENDING) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+    result == 1
+}
+
+pub fn SetRawConsole(raw: bool) {
+    let mode: u32 = if raw { 1 } else { 0 };
+    unsafe {
+        volatile asm : a7(SYSTEM_CONSOLE_MODE), a0(mode) -> {
+            ecall
+        } : memory;
+    }
+}
+
+pub fn InputSleep(milliseconds: u32) {
+    unsafe {
+        volatile asm : a7(SYSTEM_INPUT_SLEEP), a0(milliseconds) -> {
+            ecall
+        } : memory;
+    }
+}
+
+fn WaitForInput() -> bool {
+    let start = TriglavUptimeMilliseconds();
+
+    while !InputPending() {
+        if TriglavUptimeMilliseconds() - start >= ESCAPE_WAIT_MS {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn InputByte() -> u32 {
+    let mut value: u8 = 0;
+    unsafe { TriglavConsoleRead(&mut value, 1); }
+    value as u32
+}
+
+pub class InputEvent {
+    pub key: u32 = KEY_NONE,
+    pub mouse = false,
+    pub x = 0,
+    pub y = 0,
+    pub buttons: u32 = 0,
+    pub pressed: u32 = 0,
+    pub released: u32 = 0,
+    pub wheel = 0;
+
+    pub fn Clear(&mut this) {
+        (this.key, this.mouse, this.x, this.y) = (KEY_NONE, false, 0, 0);
+        (this.buttons, this.pressed, this.released, this.wheel) = (0, 0, 0, 0);
+    }
+}
+
+pub class Input {
+    pub x = 0,
+    pub y = 0,
+    pub buttons: u32 = 0,
+    state: u32 = INPUT_NORMAL,
+    numbers: [u32; 4] = undefined,
+    count: usize = 0,
+    mouse_report = false,
+    mouse_enabled = false,
+    private_mode = false,
+    dollar = false,
+    pub escape_with_mouse = false,
+    pub pixel_mode: u32 = PIXELS_UNKNOWN,
+    pub window_width = 0,
+    pub window_height = 0,
+    pub cell_columns = 0,
+    pub cell_rows = 0,
+    pub screen_width = 0,
+    pub screen_height = 0;
+
+    pub fn EnableMouse(&mut this) {
+        Write("\x1B[?1003h\x1B[?1006h\x1B[?1016h");
+        this.mouse_enabled = true;
+    }
+
+    pub fn DisableMouse(&mut this) {
+        Write("\x1B[?1016l\x1B[?1006l\x1B[?1003l");
+        this.mouse_enabled = false;
+        let mut quiet: u32 = 0;
+
+        while quiet < QUIET_ROUNDS {
+            if InputPending() {
+                InputByte();
+                quiet = 0;
+            } else {
+                InputSleep(ESCAPE_WAIT_MS);
+                quiet += 1;
+            }
+        }
+
+        this.state = INPUT_NORMAL;
+    }
+
+    pub fn QueryTerminal(&mut this, width: i32, height: i32) {
+        (this.screen_width, this.screen_height) = (width, height);
+        Write("\x1B[?1016$p\x1B[14t\x1B[18t");
+    }
+
+    fn StartNumbers(&mut this, mouse_report: bool, first: u32) {
+        this.state = INPUT_PARAMETERS;
+        this.mouse_report = mouse_report;
+        this.private_mode = false;
+        this.dollar = false;
+        this.count = 0;
+        this.numbers[0] = first;
+    }
+
+    fn Scale(&this, value: i32, pixels: i32, cells: i32, screen: i32) -> i32 {
+        if screen <= 0 || this.pixel_mode == PIXELS_UNKNOWN {
+            return value;
+        }
+
+        let scaled = if this.pixel_mode == MODE_SET || this.pixel_mode == MODE_ALWAYS_SET {
+            if pixels > 0 { value * screen / pixels } else { value }
+        } else {
+            let count = if cells > 0 { cells } else if screen == this.screen_width { FALLBACK_COLUMNS } else { FALLBACK_ROWS };
+            value * screen / count + screen / count / 2
+        };
+
+        if scaled < 0 { 0 } else if scaled >= screen { screen - 1 } else { scaled }
+    }
+
+    fn Reply(&mut this, ending: u32) -> u32 {
+        if this.private_mode && this.dollar && ending == 'y' as u32 && this.count >= 1 {
+            if this.numbers[0] == PIXEL_MODE && this.pixel_mode == PIXELS_UNKNOWN {
+                this.pixel_mode = this.numbers[1];
+            }
+        } else if !this.private_mode && ending == 't' as u32 && this.count >= 2 {
+            if this.numbers[0] == WINDOW_PIXELS_REPLY && this.window_width == 0 {
+                (this.window_height, this.window_width) = (this.numbers[1] as i32, this.numbers[2] as i32);
+            } else if this.numbers[0] == WINDOW_CELLS_REPLY && this.cell_columns == 0 {
+                (this.cell_rows, this.cell_columns) = (this.numbers[1] as i32, this.numbers[2] as i32);
+            }
+        } else if !this.private_mode && (ending == 'A' as u32 || ending == 'B' as u32 || ending == 'C' as u32 || ending == 'D' as u32) {
+            return if ending == 'A' as u32 { KEY_UP } else if ending == 'B' as u32 { KEY_DOWN } else if ending == 'C' as u32 { KEY_RIGHT } else { KEY_LEFT };
+        } else if !this.private_mode && (ending == 'H' as u32 || ending == 'F' as u32) {
+            return if ending == 'H' as u32 { KEY_HOME } else { KEY_END };
+        } else if !this.private_mode && ending == '~' as u32 {
+            let code = this.numbers[0];
+            return match code {
+                1 | 7 => KEY_HOME,
+                4 | 8 => KEY_END,
+                3 => KEY_DELETE,
+                5 => KEY_PAGE_UP,
+                6 => KEY_PAGE_DOWN,
+                _ => KEY_NONE
+            };
+        }
+
+        KEY_NONE
+    }
+
+    fn IsDigit(value: u32) -> bool {
+        value >= '0' as u32 && value <= '9' as u32
+    }
+
+    fn Mouse(&mut this, event: &mut InputEvent, release: bool) {
+        let code = this.numbers[0];
+        event.mouse = true;
+        let columns = if this.cell_columns > 0 { this.cell_columns } else { FALLBACK_COLUMNS };
+        let rows = if this.cell_rows > 0 { this.cell_rows } else { FALLBACK_ROWS };
+
+        if this.pixel_mode != MODE_SET && this.pixel_mode != MODE_ALWAYS_SET && (this.numbers[1] as i32 > columns || this.numbers[2] as i32 > rows) {
+            this.pixel_mode = MODE_SET;
+        }
+
+        this.x = this.Scale(this.numbers[1] as i32 - 1, this.window_width, this.cell_columns, this.screen_width);
+        this.y = this.Scale(this.numbers[2] as i32 - 1, this.window_height, this.cell_rows, this.screen_height);
+
+        if code == 64 {
+            event.wheel = 1;
+        } else if code == 65 {
+            event.wheel = -1;
+        } else if (code & 32) != 0 {
+            if (code & 3) == 3 {
+                event.released = this.buttons;
+                this.buttons = 0;
+            } else {
+                this.buttons |= 1u32 << (code & 3);
+            }
+        } else {
+            let bit = 1u32 << (code & 3);
+
+            if release {
+                this.buttons &= !bit;
+                event.released = bit;
+            } else {
+                this.buttons |= bit;
+                event.pressed = bit;
+            }
+        }
+
+        (event.x, event.y, event.buttons) = (this.x, this.y, this.buttons);
+    }
+
+    pub fn Next(&mut this, event: &mut InputEvent) -> bool {
+        event.Clear();
+
+        loop {
+            if !InputPending() {
+                if this.state == INPUT_NORMAL {
+                    return false;
+                }
+
+                if !WaitForInput() {
+                    let lone = this.state == INPUT_ESCAPE;
+                    this.state = INPUT_NORMAL;
+
+                    if !lone || (this.mouse_enabled && !this.escape_with_mouse) {
+                        return false;
+                    }
+
+                    event.key = KEY_ESCAPE;
+                    return true;
+                }
+            }
+
+            let value = InputByte();
+
+            if value == 0x1B {
+                this.state = INPUT_ESCAPE;
+            } else if this.state == INPUT_NORMAL {
+                event.key = value;
+                return true;
+            } else if this.state == INPUT_ESCAPE {
+                if value == '[' as u32 || value == 'O' as u32 {
+                    this.state = INPUT_SEQUENCE;
+                } else if value == '<' as u32 {
+                    this.StartNumbers(true, 0);
+                } else if Input::IsDigit(value) || value == ';' as u32 {
+                    this.state = INPUT_SKIP;
+                } else {
+                    this.state = INPUT_NORMAL;
+                    event.key = value;
+                    return true;
+                }
+            } else if this.state == INPUT_SEQUENCE {
+                if value == '<' as u32 {
+                    this.StartNumbers(true, 0);
+                } else if value == '?' as u32 {
+                    this.StartNumbers(false, 0);
+                    this.private_mode = true;
+                } else if Input::IsDigit(value) {
+                    this.StartNumbers(false, value - '0' as u32);
+                } else {
+                    this.state = INPUT_NORMAL;
+                    event.key = if value == 'A' as u32 { KEY_UP } else if value == 'B' as u32 { KEY_DOWN } else if value == 'C' as u32 { KEY_RIGHT }
+                        else if value == 'D' as u32 { KEY_LEFT } else if value == 'H' as u32 { KEY_HOME } else if value == 'F' as u32 { KEY_END } else { KEY_NONE };
+
+                    if event.key != KEY_NONE {
+                        return true;
+                    }
+                }
+            } else if this.state == INPUT_PARAMETERS {
+                if Input::IsDigit(value) {
+                    this.numbers[this.count] = this.numbers[this.count] * 10 + value - '0' as u32;
+                } else if value == ';' as u32 {
+                    if this.count + 1 < INPUT_NUMBERS {
+                        this.count += 1;
+                        this.numbers[this.count] = 0;
+                    }
+                } else if value == '$' as u32 {
+                    this.dollar = true;
+                } else {
+                    this.state = INPUT_NORMAL;
+
+                    if this.mouse_report && (value == 'M' as u32 || value == 'm' as u32) && this.count == 2 {
+                        this.Mouse(event, value == 'm' as u32);
+                        return true;
+                    }
+
+                    if !this.mouse_report {
+                        event.key = this.Reply(value);
+
+                        if event.key != KEY_NONE {
+                            return true;
+                        }
+                    }
+                }
+            } else if value >= 0x40 && value <= 0x7E {
+                this.state = INPUT_NORMAL;
+            }
+        }
+    }
+}

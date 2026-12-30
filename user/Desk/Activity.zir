@@ -1,0 +1,190 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::str::FromC;
+use Common::Draw::{Hex, Max, Min, Surface};
+use Common::GUI::{App, Create, ICON_ACTIVITY, MakeMenu};
+use Common::System::{ErrorMessage, FILE_NOT_ALLOWED, FILE_OK, GetSystemInformation};
+use Common::Widgets::*;
+use Desk::Shared::*;
+
+const ACTIVITY_SELECT: u32 = 1;
+const ACTIVITY_QUIT: u32 = 2;
+const ACTIVITY_DO_QUIT: u32 = 3;
+const ACTIVITY_REFRESH_MS: u32 = 1000;
+const ACTIVITY_FOOTER: i32 = 74;
+
+pub class ActivityApp: App {
+    list: &mut ListView,
+    quit: &mut Button,
+    memory: &mut Meter,
+    disk: &mut Meter,
+    memory_text = String(),
+    disk_text = String(),
+    target: u32 = 0,
+    last: u32 = 0,
+    ticks = Vector<u32>(),
+    ids = Vector<u32>();
+
+    ActivityApp(&mut this): App("Activity", ICON_ACTIVITY) {
+        this.list = Create<ListView>(ACTIVITY_SELECT, 0);
+        this.list.AddColumn("Process", 150, false);
+        this.list.AddColumn("PID", 50, true);
+        this.list.AddColumn("State", 90, false);
+        this.list.AddColumn("CPU", 60, true);
+        this.quit = Create<Button>("Quit Process", ACTIVITY_QUIT);
+        this.quit.focusable = false;
+        this.memory = Create<Meter>();
+        this.disk = Create<Meter>();
+        this.disk.color = Hex(0x0A84FF);
+        this.Add(this.list);
+        this.Add(this.quit);
+        this.Add(this.memory);
+        this.Add(this.disk);
+        this.FocusWidget(this.list);
+        let mut view = MakeMenu("View");
+        view.Add("Quit Process", "", ACTIVITY_QUIT);
+        this.menus.PushBack(view);
+        this.Refresh(0);
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.list.Place(0, 0, width, height - ACTIVITY_FOOTER);
+        this.list.columns[0].width = Max(width - 200 - SCROLL_WIDTH, 80);
+        this.quit.Place(width - 120, height - ACTIVITY_FOOTER + 10, 110, 24);
+        this.memory.Place(80, height - 32, (width - 100) / 2 - 20, 8);
+        this.disk.Place(80 + (width - 100) / 2 + 40, height - 32, (width - 100) / 2 - 60, 8);
+    }
+
+    fn Refresh(&mut this, now: u32) {
+        let selected_id = if this.list.selected >= 0 && (this.list.selected as usize) < this.list.rows.Length() { this.list.rows[this.list.selected as usize].value } else { 0xFFFFFFFF };
+        let top = this.list.top;
+        let processes = ListProcesses();
+        let elapsed = Max((now - this.last) as i32, 1) as u32;
+        this.list.rows.Clear();
+        this.list.selected = -1;
+        let mut new_ids = Vector<u32>();
+        let mut new_ticks = Vector<u32>();
+
+        for i in 0..processes.Length() {
+            let record = &processes[i];
+
+            if record.state == 0 || (record.flags & PROCESS_THREAD) != 0 {
+                continue;
+            }
+
+            let mut previous = record.ticks;
+
+            for j in 0..this.ids.Length() {
+                if this.ids[j] == record.id {
+                    previous = this.ticks[j];
+                }
+            }
+
+            let percent = Min(((record.ticks - previous) * 1000 / elapsed) as i32, 100);
+            let name = unsafe { FromC(&record.name[0] as *i8) }.ToString();
+            let row = this.list.AddRow(ICON_PROGRAM, &name, record.id);
+            this.list.AddCell(row, String::FromInteger(record.id));
+            this.list.AddCell(row, ProcessState(record).ToString());
+            this.list.AddCell(row, String::FromInteger(percent as u32) + "%");
+
+            if record.id == selected_id {
+                this.list.selected = row as i32;
+            }
+
+            new_ids.PushBack(record.id);
+            new_ticks.PushBack(record.ticks);
+        }
+
+        this.ids = new_ids;
+        this.ticks = new_ticks;
+        this.last = now;
+        this.list.top = top;
+
+        if this.list.selected >= 0 {
+            this.list.Select(this.list.selected);
+        }
+
+        if this.list.selected < 0 {
+            this.list.top = Min(top, Max(this.list.rows.Length() as i32 - this.list.VisibleRows(), 0));
+        }
+
+        let _info = GetSystemInformation();
+        let heap = GetHeapStatistics();
+        let total = heap.used + heap.free;
+        this.memory.value = heap.used;
+        this.memory.maximum = total;
+        this.memory_text = "Memory  " + FormatSize(heap.used) + " of " + FormatSize(total);
+        let mut statistics: DiskStatistics = undefined;
+
+        if GetDiskStatistics(&mut statistics) == FILE_OK {
+            let total = ClusterKilobytes(statistics.total, statistics.bytes);
+            let used = total - ClusterKilobytes(statistics.free, statistics.bytes);
+            this.disk.value = used;
+            this.disk.maximum = total;
+            this.disk_text = "Disk  " + FormatKilobytes(used) + " of " + FormatKilobytes(total);
+        }
+
+        this.quit.enabled = this.list.selected >= 0;
+        this.Invalidate();
+    }
+
+    pub override fn Tick(&mut this, now: u32) {
+        if now - this.last >= ACTIVITY_REFRESH_MS {
+            this.Refresh(now);
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let (width, height) = (surface.width, surface.height);
+        unsafe { surface.Fill(0, 0, width, height, WINDOW_FACE); }
+        this.PaintWidgets(surface);
+        unsafe { surface.Fill(0, height - ACTIVITY_FOOTER, width, 1, SEPARATOR); }
+        let count = this.list.rows.Length() as u32;
+        let summary = String::FromInteger(count) + (if count == 1 { " process" } else { " processes" });
+        unsafe {
+            surface.BoldText(10, height - ACTIVITY_FOOTER + 13, &summary, TEXT);
+            surface.Text(10, height - 38, "Memory", TEXT_DIM);
+            surface.Text(80 + (width - 100) / 2 - 10, height - 38, "Disk", TEXT_DIM);
+        }
+        let memory = this.memory_text.SubString(8);
+        let disk = this.disk_text.SubString(6);
+        unsafe {
+            surface.Text(80, height - 22, &memory, TEXT_DIM);
+            surface.Text(80 + (width - 100) / 2 + 40, height - 22, &disk, TEXT_DIM);
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if command == ACTIVITY_SELECT {
+            this.quit.enabled = this.list.selected >= 0;
+        } else if command == ACTIVITY_QUIT && this.list.selected >= 0 {
+            this.target = this.list.rows[this.list.selected as usize].value;
+            let message = "Quit \"" + this.list.rows[this.list.selected as usize].cells[0] + "\"?";
+            this.GetDesktop().Alert(Some(this), "Activity", &message, "Quit", ACTIVITY_DO_QUIT);
+        } else if command == ACTIVITY_DO_QUIT {
+            let code = KillProcess(this.target);
+
+            if code == FILE_NOT_ALLOWED {
+                this.GetDesktop().Notify(Some(this), "Activity", "This process cannot be stopped.");
+            } else if code != FILE_OK {
+                this.GetDesktop().Notify(Some(this), "Activity", ErrorMessage(code));
+            }
+
+            this.Refresh(this.GetDesktop().Now());
+        }
+    }
+}

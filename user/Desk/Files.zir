@@ -1,0 +1,467 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::*;
+use Common::Draw::{Max, Min, Surface, TextWidth};
+use Common::GUI::*;
+use Common::Input::KEY_DELETE;
+use Common::System::{ErrorMessage, FILE_OK};
+use Common::Widgets::*;
+use Desk::Shared::*;
+
+const FILES_SELECT: u32 = 1;
+const FILES_OPEN: u32 = 2;
+const FILES_PLACE: u32 = 3;
+const FILES_BACK: u32 = 4;
+const FILES_FORWARD: u32 = 5;
+const FILES_UP: u32 = 6;
+const FILES_NEW_FOLDER: u32 = 7;
+const FILES_NEW_FILE: u32 = 8;
+const FILES_RENAME: u32 = 9;
+const FILES_DELETE: u32 = 10;
+const FILES_COPY: u32 = 11;
+const FILES_CUT: u32 = 12;
+const FILES_PASTE: u32 = 13;
+const FILES_REFRESH: u32 = 14;
+const FILES_DO_NEW_FOLDER: u32 = 15;
+const FILES_DO_NEW_FILE: u32 = 16;
+const FILES_DO_RENAME: u32 = 17;
+const FILES_DO_DELETE: u32 = 18;
+const FILES_ROOT: u32 = 19;
+const FILES_PROGRAMS: u32 = 20;
+const FILES_OPEN_ITEM: u32 = 21;
+const FILES_EDIT_ITEM: u32 = 22;
+const FILES_TRASH: u32 = 23;
+const TOOLBAR_HEIGHT: i32 = 38;
+const STATUS_HEIGHT: i32 = 22;
+const SIDEBAR_WIDTH: i32 = 118;
+const SIZE_COLUMN: i32 = 70;
+const KIND_COLUMN: i32 = 78;
+const EDITOR_LIMIT: usize = 65536;
+
+pub class FilesApp: App {
+    pub path = String(),
+    entries = Vector<FolderEntry>(),
+    places = Vector<String>(),
+    history = Vector<String>(),
+    future = Vector<String>(),
+    list: &mut ListView,
+    sidebar: &mut ListView,
+    back: &mut Button,
+    forward: &mut Button,
+    status = String(),
+    free_kilobytes: u32 = 0;
+
+    FilesApp(&mut this, path: &String): App("Files", ICON_FILES) {
+        this.sidebar = Create<ListView>(FILES_PLACE, FILES_PLACE);
+        this.sidebar.header = false;
+        this.sidebar.sidebar = true;
+        this.sidebar.focusable = false;
+        this.list = Create<ListView>(FILES_SELECT, FILES_OPEN);
+        this.list.AddColumn("Name", 200, false);
+        this.list.AddColumn("Size", SIZE_COLUMN, true);
+        this.list.AddColumn("Kind", KIND_COLUMN, false);
+        this.back = Create<Button>("<", FILES_BACK);
+        this.forward = Create<Button>(">", FILES_FORWARD);
+        this.back.focusable = false;
+        this.forward.focusable = false;
+        let folder = Create<Button>("New Folder", FILES_NEW_FOLDER);
+        folder.focusable = false;
+        this.Add(this.sidebar);
+        this.Add(this.list);
+        this.Add(this.back);
+        this.Add(this.forward);
+        this.Add(folder);
+        this.FocusWidget(this.list);
+        this.AddPlace("Root", "/", ICON_DISK);
+        this.AddPlace("Programs", "/bin", ICON_FOLDER);
+        this.AddPlace("Desktop", "/Desktop", ICON_FOLDER);
+        this.AddPlace("Trash", "/Trash", ICON_FOLDER);
+
+        let mut file = MakeMenu("File");
+        file.Add("New Window", "", COMMAND_LAUNCH_FILES_NEW);
+        file.Add("New Folder", "", FILES_NEW_FOLDER);
+        file.Add("New Text File", "", FILES_NEW_FILE);
+        file.Separator();
+        file.Add("Open", "Enter", FILES_OPEN);
+        file.Add("Open in Editor", "", FILES_EDIT_ITEM);
+        file.Add("Rename", "", FILES_RENAME);
+        file.Add("Move to Trash", "", FILES_TRASH);
+        file.Add("Delete", "Del", FILES_DELETE);
+        this.menus.PushBack(file);
+        let mut edit = MakeMenu("Edit");
+        edit.Add("Copy", "", FILES_COPY);
+        edit.Add("Cut", "Ctrl+X", FILES_CUT);
+        edit.Add("Paste", "Ctrl+V", FILES_PASTE);
+        this.menus.PushBack(edit);
+        let mut go = MakeMenu("Go");
+        go.Add("Back", "", FILES_BACK);
+        go.Add("Forward", "", FILES_FORWARD);
+        go.Add("Enclosing Folder", "Backspace", FILES_UP);
+        go.Separator();
+        go.Add("Root", "", FILES_ROOT);
+        go.Add("Programs", "", FILES_PROGRAMS);
+        go.Separator();
+        go.Add("Refresh", "", FILES_REFRESH);
+        this.menus.PushBack(go);
+        this.Visit(path, false);
+    }
+
+    fn AddPlace(&mut this, name: &str, path: &str, icon: u32) {
+        this.sidebar.AddRow(icon, name.ToString(), 0);
+        this.places.PushBack(path.ToString());
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        let body = height - TOOLBAR_HEIGHT - STATUS_HEIGHT;
+        this.sidebar.Place(0, TOOLBAR_HEIGHT, SIDEBAR_WIDTH, body);
+        this.list.Place(SIDEBAR_WIDTH, TOOLBAR_HEIGHT, width - SIDEBAR_WIDTH, body);
+        this.list.columns[0].width = Max(width - SIDEBAR_WIDTH - SIZE_COLUMN - KIND_COLUMN - SCROLL_WIDTH, 80);
+        this.back.Place(SIDEBAR_WIDTH + 8, 7, 26, 24);
+        this.forward.Place(SIDEBAR_WIDTH + 36, 7, 26, 24);
+        this.widgets[4].Place(width - 98, 7, 88, 24);
+    }
+
+    pub fn Title(&this) -> String {
+        if this.path == "/" { "Root".ToString() } else { PathName(&this.path) }
+    }
+
+    fn Visit(&mut this, path: &String, remember: bool) {
+        if remember && path != this.path {
+            this.history.PushBack(this.path.Copy());
+            this.future.Clear();
+        }
+
+        this.path = path.Copy();
+        this.Refresh("".ToString());
+    }
+
+    fn Refresh(&mut this, select: &String) {
+        this.entries.Clear();
+
+        match ListFolder(&this.path) {
+            Ok(entries) => {
+                this.entries = entries;
+            },
+            Err(error) => {
+                this.status = ErrorMessage(&error).ToString();
+            }
+        }
+
+        SortEntries(&mut this.entries);
+        this.list.Clear();
+        let mut chosen = -1;
+
+        for i in 0..this.entries.Length() {
+            let entry = &this.entries[i];
+            let folder = entry.kind == EntryKind::Folder;
+            let kind = if folder { ICON_FOLDER } else { FileKind(&this.path, &entry.name) };
+            let row = this.list.AddRow(kind, &entry.name, i as u32);
+            this.list.AddCell(row, if folder { "--".ToString() } else { FormatSize(entry.size as u32) });
+            this.list.AddCell(row, KindName(kind).ToString());
+
+            if entry.name == select {
+                chosen = i as i32;
+            }
+        }
+
+        if chosen >= 0 {
+            this.list.Select(chosen);
+        }
+
+        this.sidebar.selected = -1;
+
+        for i in 0..this.places.Length() {
+            if this.places[i] == this.path {
+                this.sidebar.selected = i as i32;
+            }
+        }
+
+        let mut statistics: DiskStatistics = undefined;
+
+        if GetDiskStatistics(&mut statistics) == FILE_OK {
+            this.free_kilobytes = ClusterKilobytes(statistics.free, statistics.bytes);
+        }
+
+        this.status = String::FromInteger(this.entries.Length() as u32) + (if this.entries.Length() == 1 { " item, " } else { " items, " }) +
+            FormatKilobytes(this.free_kilobytes) + " available";
+        this.back.enabled = !this.history.Empty();
+        this.forward.enabled = !this.future.Empty();
+
+        if let Some(window) = this.window { window.title = this.Title(); }
+
+        this.Invalidate();
+    }
+
+    pub override fn Resized(&mut this) {
+        if let Some(window) = this.window { window.title = this.Title(); }
+    }
+
+    fn Selected(&this) -> i32 {
+        if this.list.selected < 0 || this.list.selected as usize >= this.entries.Length() { -1 } else { this.list.selected }
+    }
+
+    fn SelectedPath(&this) -> String {
+        let index = this.Selected();
+        if index < 0 { String() } else { PathJoin(&this.path, &this.entries[index as usize].name) }
+    }
+
+    fn Fail(&mut this, error: u32) {
+        if error != FILE_OK {
+            this.GetDesktop().Notify(Some(this), "Files", ErrorMessage(error));
+        }
+    }
+
+    fn FailResult(&mut this, result: Result<(), IOError>) -> bool {
+        match result {
+            Ok(_value) => true,
+            Err(error) => {
+                this.GetDesktop().Notify(Some(this), "Files", ErrorMessage(&error));
+                false
+            }
+        }
+    }
+
+    fn OpenSelected(&mut this, editor: bool) {
+        let index = this.Selected();
+
+        if index < 0 {
+            return;
+        }
+
+        let entry = &this.entries[index as usize];
+        let path = PathJoin(&this.path, &entry.name);
+
+        if entry.kind == EntryKind::Folder {
+            this.Visit(&path, true);
+            return;
+        }
+
+        let kind = FileKind(&this.path, &entry.name);
+
+        if HasExtension(&entry.name, ".bmp") && !editor {
+            this.GetDesktop().document = path;
+            this.GetDesktop().Dispatch(COMMAND_LAUNCH_VIEWER, None);
+            return;
+        }
+
+        if kind == ICON_PROGRAM && !editor {
+            if IsGraphicsProgram(&entry.name) {
+                this.GetDesktop().Execute(&path, entry.name.Copy());
+            } else {
+                this.GetDesktop().document = path;
+                this.GetDesktop().Dispatch(COMMAND_LAUNCH_RUN, None);
+            }
+
+            return;
+        }
+
+        if entry.size > EDITOR_LIMIT {
+            this.GetDesktop().Notify(Some(this), "Files", "This file is too large to open in the editor.");
+            return;
+        }
+
+        this.GetDesktop().document = path;
+        this.GetDesktop().Dispatch(COMMAND_LAUNCH_DOCUMENT, None);
+    }
+
+    fn Paste(&mut this) {
+        let source = this.GetDesktop().clipboard.Copy();
+
+        if source.Empty() {
+            return;
+        }
+
+        let name = PathName(&source);
+        let mut target = PathJoin(&this.path, &name);
+
+        if target == source {
+            target = PathJoin(&this.path, "copy of " + name);
+        }
+
+        let code = if this.GetDesktop().clipboard_cut { MovePath(&source, &target) } else { CopyPath(&source, &target) };
+
+        if code == FILE_OK && this.GetDesktop().clipboard_cut {
+            this.GetDesktop().clipboard = String();
+        }
+
+        this.Fail(code);
+        this.Refresh(PathName(&target));
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        let index = this.Selected();
+
+        match command {
+            FILES_OPEN | FILES_OPEN_ITEM => { this.OpenSelected(false); },
+            FILES_EDIT_ITEM => { this.OpenSelected(true); },
+            FILES_PLACE => {
+                let place = this.sidebar.selected;
+
+                if place >= 0 && (place as usize) < this.places.Length() {
+                    let path = this.places[place as usize].Copy();
+                    this.Visit(&path, true);
+                }
+            },
+            FILES_BACK if !this.history.Empty() => {
+                let previous = this.history.PopBack().Unwrap();
+                this.future.PushBack(this.path.Copy());
+                let name = PathName(&this.path);
+                this.path = previous;
+                this.Refresh(&name);
+            },
+            FILES_FORWARD if !this.future.Empty() => {
+                let next = this.future.PopBack().Unwrap();
+                this.history.PushBack(this.path.Copy());
+                this.path = next;
+                this.Refresh("".ToString());
+            },
+            FILES_UP if this.path != "/" => {
+                let name = PathName(&this.path);
+                let parent = PathParent(&this.path);
+                this.history.PushBack(this.path.Copy());
+                this.future.Clear();
+                this.path = parent;
+                this.Refresh(&name);
+            },
+            FILES_ROOT => { this.Visit("/".ToString(), true); },
+            FILES_PROGRAMS => { this.Visit("/bin".ToString(), true); },
+            FILES_REFRESH => {
+                let name = if index < 0 { String() } else { this.entries[index as usize].name.Copy() };
+                this.Refresh(&name);
+            },
+            FILES_NEW_FOLDER => { this.GetDesktop().Prompt(Some(this), "New Folder", "Name of the new folder:", "untitled folder".ToString(), FILES_DO_NEW_FOLDER); },
+            FILES_NEW_FILE => { this.GetDesktop().Prompt(Some(this), "New Text File", "Name of the new file:", "untitled.txt".ToString(), FILES_DO_NEW_FILE); },
+            FILES_DO_NEW_FOLDER => {
+                let name = this.reply.Copy();
+
+                if this.FailResult(CreateFolder(PathJoin(&this.path, &name))) {
+                    this.Refresh(&name);
+                }
+            },
+            FILES_DO_NEW_FILE => {
+                let name = this.reply.Copy();
+
+                if this.FailResult(File::WriteText(PathJoin(&this.path, &name), String())) {
+                    this.Refresh(&name);
+                }
+            },
+            FILES_RENAME if index >= 0 => {
+                let name = this.entries[index as usize].name.Copy();
+                this.GetDesktop().Prompt(Some(this), "Rename", "New name:", &name, FILES_DO_RENAME);
+            },
+            FILES_DO_RENAME if index >= 0 => {
+                let source = this.SelectedPath();
+                let name = this.reply.Copy();
+
+                if this.FailResult(RenamePath(&source, PathJoin(&this.path, &name))) {
+                    this.Refresh(&name);
+                }
+            },
+            FILES_DELETE if index >= 0 => {
+                let message = "Delete \"" + this.entries[index as usize].name + "\"? This cannot be undone.";
+                this.GetDesktop().Alert(Some(this), "Delete", &message, "Delete", FILES_DO_DELETE);
+            },
+            FILES_DO_DELETE if index >= 0 => {
+                let path = this.SelectedPath();
+                let folder = this.entries[index as usize].kind == EntryKind::Folder;
+                let result = if folder { RemoveFolder(&path) } else { RemoveFile(&path) };
+
+                if this.FailResult(result) {
+                    let next = Min(index, this.entries.Length() as i32 - 2);
+                    this.Refresh("".ToString());
+                    this.list.Select(next);
+                }
+            },
+            FILES_TRASH if index >= 0 => {
+                let path = this.SelectedPath();
+                this.GetDesktop().MoveToTrash(&path);
+            },
+            _ if (command == FILES_COPY || command == FILES_CUT) && index >= 0 => {
+                this.GetDesktop().clipboard = this.SelectedPath();
+                this.GetDesktop().clipboard_cut = command == FILES_CUT;
+            },
+            FILES_PASTE => { this.Paste(); },
+            COMMAND_LAUNCH_FILES_NEW => { this.GetDesktop().Dispatch(command, None); },
+            _ => {}
+        }
+    }
+
+    pub override fn ContextMenu(&mut this, x: i32, y: i32) -> Menu {
+        let mut menu = MakeMenu("");
+
+        if this.Selected() >= 0 && this.list.bounds.Contains(x, y) {
+            menu.Add("Open", "", FILES_OPEN);
+            menu.Add("Open in Editor", "", FILES_EDIT_ITEM);
+            menu.Separator();
+            menu.Add("Rename", "", FILES_RENAME);
+            menu.Add("Move to Trash", "", FILES_TRASH);
+            menu.Separator();
+            menu.Add("Copy", "", FILES_COPY);
+            menu.Add("Cut", "", FILES_CUT);
+        }
+
+        menu.Add("Paste", "", FILES_PASTE);
+        menu.Separator();
+        menu.Add("New Folder", "", FILES_NEW_FOLDER);
+        menu.Add("New Text File", "", FILES_NEW_FILE);
+        menu
+    }
+
+    pub override fn DragPath(&mut this, x: i32, y: i32) -> String {
+        if this.list.bounds.Contains(x, y) && this.Selected() >= 0 { this.SelectedPath() } else { String() }
+    }
+
+    pub override fn Drop(&mut this, path: &String) -> bool {
+        this.GetDesktop().MoveInto(path, &this.path)
+    }
+
+    pub override fn Reload(&mut this) {
+        let index = this.Selected();
+        let name = if index < 0 { String() } else { this.entries[index as usize].name.Copy() };
+        this.Refresh(&name);
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        match key {
+            KEY_BACKSPACE | KEY_ERASE => { this.Command(FILES_UP); },
+            KEY_DELETE => { this.Command(FILES_DELETE); },
+            0x18 => { this.Command(FILES_CUT); },
+            0x16 => { this.Command(FILES_PASTE); },
+            _ => { this.DefaultKey(key); }
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let (width, height) = (surface.width, surface.height);
+        unsafe {
+            surface.Fill(0, 0, width, height, WINDOW_FACE);
+            surface.Fill(SIDEBAR_WIDTH, TOOLBAR_HEIGHT - 1, width - SIDEBAR_WIDTH, 1, SEPARATOR);
+            surface.Fill(0, 0, SIDEBAR_WIDTH, TOOLBAR_HEIGHT, SIDEBAR);
+            surface.Fill(SIDEBAR_WIDTH - 1, 0, 1, height, SEPARATOR);
+            surface.Text(12, TOOLBAR_HEIGHT - 18, "Places", TEXT_DIM);
+        }
+        let title = this.Title();
+        unsafe { surface.BoldText(SIDEBAR_WIDTH + 74, 11, &title, TEXT); }
+        this.PaintWidgets(surface);
+        unsafe {
+            surface.Fill(SIDEBAR_WIDTH, height - STATUS_HEIGHT, width - SIDEBAR_WIDTH, 1, SEPARATOR);
+            surface.Fill(0, height - STATUS_HEIGHT, SIDEBAR_WIDTH - 1, STATUS_HEIGHT, SIDEBAR);
+        }
+        let status_width = TextWidth(&this.status);
+        unsafe { surface.Text(SIDEBAR_WIDTH + (width - SIDEBAR_WIDTH - status_width) / 2, height - STATUS_HEIGHT + 3, &this.status, TEXT_DIM); }
+    }
+}

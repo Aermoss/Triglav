@@ -1,0 +1,183 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Draw::{Hex, LargeTextWidth, Surface, TextWidth};
+use Common::GUI::{App, Create};
+use Common::Input::KEY_ESCAPE;
+use Common::Widgets::*;
+
+pub const CALCULATOR_WIDTH: i32 = 236;
+pub const CALCULATOR_HEIGHT: i32 = 330;
+const CALCULATOR_KEYS: i32 = 20;
+const CALCULATOR_DISPLAY: i32 = 70;
+const CALCULATOR_GAP: i32 = 6;
+const CALCULATOR_LIMIT: i32 = 214748364;
+
+fn CalculatorLabel(index: i32) -> &str {
+    match index {
+        0 => "C", 1 => "+/-", 2 => "%", 3 => "/",
+        4 => "7", 5 => "8", 6 => "9", 7 => "*",
+        8 => "4", 9 => "5", 10 => "6", 11 => "-",
+        12 => "1", 13 => "2", 14 => "3", 15 => "+",
+        16 => "0", 17 => "00", 18 => "<", _ => "="
+    }
+}
+
+pub class CalculatorApp: App {
+    value = 0,
+    total = 0,
+    operation: u8 = 0,
+    entering = false,
+    failed = false;
+
+    CalculatorApp(&mut this): App("Calculator", 0) {
+        for i in 0..CALCULATOR_KEYS {
+            let button = Create<Button>(CalculatorLabel(i), (i + 1) as u32);
+            button.focusable = false;
+            button.default = i == CALCULATOR_KEYS - 1;
+            this.Add(button);
+        }
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        let cell_width = (width - 5 * CALCULATOR_GAP) / 4;
+        let cell_height = (height - CALCULATOR_DISPLAY - 6 * CALCULATOR_GAP) / 5;
+
+        for i in 0..CALCULATOR_KEYS {
+            let (column, row) = (i % 4, i / 4);
+            this.widgets[i as usize].Place(CALCULATOR_GAP + column * (cell_width + CALCULATOR_GAP), CALCULATOR_DISPLAY + CALCULATOR_GAP + row * (cell_height + CALCULATOR_GAP), cell_width, cell_height);
+        }
+    }
+
+    fn Fail(&mut this) {
+        (this.failed, this.value, this.total, this.operation, this.entering) = (true, 0, 0, 0, false);
+    }
+
+    fn Apply(&mut this, left: i32, right: i32, operation: u8) -> i32 {
+        if operation == b'+' {
+            let sum = left + right;
+            if (left > 0 && right > 0 && sum < 0) || (left < 0 && right < 0 && sum >= 0) { this.Fail(); 0 } else { sum }
+        } else if operation == b'-' {
+            let difference = left - right;
+            if (left >= 0 && right < 0 && difference < 0) || (left < 0 && right > 0 && difference >= 0) { this.Fail(); 0 } else { difference }
+        } else if operation == b'*' {
+            let product = left * right;
+            if left != 0 && (product / left != right || (left == -1 && right == -2147483647 - 1)) { this.Fail(); 0 } else { product }
+        } else if operation == b'/' {
+            if right == 0 { this.Fail(); 0 } else { left / right }
+        } else {
+            right
+        }
+    }
+
+    fn Digit(&mut this, digits: i32, count: i32) {
+        if !this.entering {
+            (this.value, this.entering) = (0, true);
+        }
+
+        for _ in 0..count {
+            if this.value > CALCULATOR_LIMIT || this.value < -CALCULATOR_LIMIT {
+                return;
+            }
+
+            this.value = this.value * 10 + (if this.value < 0 { -digits } else { digits });
+        }
+    }
+
+    fn Operate(&mut this, operation: u8) {
+        if this.operation != 0 && this.entering {
+            this.total = this.Apply(this.total, this.value, this.operation);
+        } else if this.operation == 0 {
+            this.total = this.value;
+        }
+
+        if !this.failed {
+            (this.operation, this.entering, this.value) = (operation, false, this.total);
+        }
+    }
+
+    fn Press(&mut this, index: i32) {
+        if this.failed && index != 0 {
+            this.failed = false;
+        }
+
+        match index {
+            0 => { (this.value, this.total, this.operation, this.entering, this.failed) = (0, 0, 0, false, false); },
+            1 => { this.value = -this.value; },
+            2 => { this.value = if this.operation != 0 { this.Apply(this.total, this.value, b'*') / 100 } else { this.value / 100 }; },
+            3 | 7 | 11 | 15 => { this.Operate(CalculatorLabel(index)[0]); },
+            17 => { this.Digit(0, 2); },
+            18 => { this.value /= 10; },
+            19 => {
+                if this.operation != 0 {
+                    this.value = this.Apply(this.total, this.value, this.operation);
+                    (this.operation, this.entering) = (0, false);
+                }
+            },
+            _ => {
+                let digit = if index == 16 { 0 } else { (CalculatorLabel(index)[0] - b'0') as i32 };
+                this.Digit(digit, 1);
+            }
+        }
+
+        this.Invalidate();
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if command >= 1 && command <= CALCULATOR_KEYS as u32 {
+            this.Press(command as i32 - 1);
+        }
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        if key >= '0' as u32 && key <= '9' as u32 {
+            let digit = (key - '0' as u32) as i32;
+            this.Press(if digit == 0 { 16 } else { 12 + (digit - 1) % 3 - ((digit - 1) / 3) * 4 });
+        } else if key == '+' as u32 {
+            this.Press(15);
+        } else if key == '-' as u32 {
+            this.Press(11);
+        } else if key == '*' as u32 || key == 'x' as u32 {
+            this.Press(7);
+        } else if key == '/' as u32 {
+            this.Press(3);
+        } else if key == '%' as u32 {
+            this.Press(2);
+        } else if key == '=' as u32 || key == KEY_ENTER || key == KEY_NEWLINE {
+            this.Press(19);
+        } else if key == KEY_ESCAPE || key == 'c' as u32 {
+            this.Press(0);
+        } else if key == KEY_BACKSPACE || key == KEY_ERASE {
+            this.Press(18);
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        unsafe { surface.Fill(0, 0, surface.width, surface.height, WINDOW_FACE); }
+        surface.RoundedFill(CALCULATOR_GAP, CALCULATOR_GAP, surface.width - 2 * CALCULATOR_GAP, CALCULATOR_DISPLAY - 2 * CALCULATOR_GAP, 8, Hex(0x1E1E22));
+        let text = if this.failed { "Error".ToString() } else { String::FromInteger(this.value) };
+        let width = LargeTextWidth(&text);
+        surface.LargeText(surface.width - 2 * CALCULATOR_GAP - 8 - width, 30, &text, WHITE);
+
+        if this.operation != 0 {
+            let mut pending = String::FromInteger(this.total) + " ";
+            pending += this.operation as char;
+            surface.Text(surface.width - 2 * CALCULATOR_GAP - 8 - TextWidth(&pending), 12, &pending, Hex(0x9A9AA0));
+        }
+
+        this.PaintWidgets(surface);
+    }
+}

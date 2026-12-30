@@ -14,7 +14,11 @@
  * limitations under the License.
  */
 
-#[include "src/Memory.zir", "src/Trap.zir", "src/Process.zir", "src/FileSystem.zir" : *]
+use src::FileSystem::{FindFile, PrepareWrite, ReadFileRange, WriteFile};
+use src::Memory::{Allocate, Free};
+use src::Process::{CurrentProcess, GroupOf};
+use src::Trap::{DisableInterrupts, RestoreInterrupts};
+use src::Volume::*;
 
 const MAX_HANDLES: u32 = 32;
 const MINIMUM_CAPACITY: u32 = 256;
@@ -33,7 +37,7 @@ struct Handle {
     pub dirty: bool,
     pub owner: u32,
     pub mode: u32,
-    pub path: [i8; 256],
+    pub path: [u8; 256],
     pub file: FileInfo,
     pub position: u32,
     pub data: *mut u8,
@@ -47,10 +51,10 @@ fn CopyBytes(destination: *mut u8, source: *u8, count: u32) {
     let mut i: u32 = 0;
 
     if (((destination as u32) | (source as u32)) & 3) == 0 {
-        let (to, from) = (destination as *mut u32, source as *u32);
+        let (to, from) = unsafe { (destination as *mut u32, source as *u32) };
 
         while i < count / 4 {
-            to[i as usize] = from[i as usize];
+            unsafe { to[i as usize] = from[i as usize]; }
             i += 1;
         }
 
@@ -58,7 +62,7 @@ fn CopyBytes(destination: *mut u8, source: *u8, count: u32) {
     }
 
     while i < count {
-        destination[i as usize] = source[i as usize];
+        unsafe { destination[i as usize] = source[i as usize]; }
         i += 1;
     }
 }
@@ -67,12 +71,12 @@ fn ReserveHandle() -> u32 {
     let interrupts = DisableInterrupts();
     let mut slot: u32 = 0;
 
-    while slot < MAX_HANDLES && handles[slot as usize].used {
+    while unsafe { slot < MAX_HANDLES && handles[slot as usize].used } {
         slot += 1;
     }
 
     if slot < MAX_HANDLES {
-        let handle = &mut handles[slot as usize];
+        let handle = unsafe { &mut handles[slot as usize] };
         handle.used = true;
         handle.dirty = false;
         handle.owner = GroupOf(CurrentProcess());
@@ -88,7 +92,7 @@ fn ReserveHandle() -> u32 {
 }
 
 fn ReleaseHandle(slot: u32) {
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     if handle.data != null {
         Free(handle.data);
@@ -99,27 +103,23 @@ fn ReleaseHandle(slot: u32) {
 }
 
 fn IsOwnedHandle(slot: u32) -> bool {
-    slot < MAX_HANDLES && handles[slot as usize].used && handles[slot as usize].owner == GroupOf(CurrentProcess())
+    unsafe { slot < MAX_HANDLES && handles[slot as usize].used && handles[slot as usize].owner == GroupOf(CurrentProcess()) }
 }
 
-fn IsOpenForWriting(path: *i8) -> bool {
-    let mut slot: u32 = 0;
+fn IsOpenForWriting(path: *u8) -> bool {
+    for slot in 0..MAX_HANDLES {
+        let handle = unsafe { &mut handles[slot as usize] };
 
-    while slot < MAX_HANDLES {
-        let handle = &mut handles[slot as usize];
-
-        if handle.used && handle.mode != OPEN_READ && SameName(&handle.path[0] as *i8, path) {
+        if handle.used && handle.mode != OPEN_READ && SameName(&handle.path[0] as *u8, path) {
             return true;
         }
-
-        slot += 1;
     }
 
     false
 }
 
 fn ReserveCapacity(slot: u32, needed: u32) -> bool {
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     if needed <= handle.capacity {
         return true;
@@ -147,8 +147,8 @@ fn ReserveCapacity(slot: u32, needed: u32) -> bool {
     true
 }
 
-fn OpenForReading(slot: u32, path: *i8) -> u32 {
-    let handle = &mut handles[slot as usize];
+fn OpenForReading(slot: u32, path: *u8) -> u32 {
+    let handle = unsafe { &mut handles[slot as usize] };
     let code = FindFile(path, &mut handle.file);
 
     if code != FILE_OK {
@@ -163,9 +163,9 @@ fn OpenForReading(slot: u32, path: *i8) -> u32 {
     FILE_OK
 }
 
-fn OpenForWriting(slot: u32, path: *i8, mode: u32) -> u32 {
+fn OpenForWriting(slot: u32, path: *u8, mode: u32) -> u32 {
     let mut exists = false;
-    let code = PrepareWrite(path, &mut handles[slot as usize].path[0], &mut handles[slot as usize].file, &mut exists);
+    let code = unsafe { PrepareWrite(path, &mut handles[slot as usize].path[0], &mut handles[slot as usize].file, &mut exists) };
 
     if code != FILE_OK {
         return code;
@@ -175,17 +175,17 @@ fn OpenForWriting(slot: u32, path: *i8, mode: u32) -> u32 {
         return FILE_NOT_FOUND;
     }
 
-    if IsOpenForWriting(&handles[slot as usize].path[0] as *i8) {
+    if unsafe { IsOpenForWriting(&handles[slot as usize].path[0] as *u8) } {
         return FILE_BUSY;
     }
 
-    let size = if exists && mode != OPEN_WRITE { handles[slot as usize].file.size } else { 0 };
+    let size = if exists && mode != OPEN_WRITE { unsafe { handles[slot as usize].file.size } } else { 0 };
 
     if !ReserveCapacity(slot, size) {
         return FILE_NO_MEMORY;
     }
 
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     if size > 0 && ReadFileRange(&mut handle.file, 0, handle.data, size) != size {
         return FILE_IO_ERROR;
@@ -198,7 +198,7 @@ fn OpenForWriting(slot: u32, path: *i8, mode: u32) -> u32 {
     FILE_OK
 }
 
-fn OpenFile(path: *i8, mode: u32, result: *mut u32) -> u32 {
+pub fn OpenFile(path: *u8, mode: u32, result: &mut u32) -> u32 {
     if mode > OPEN_UPDATE {
         return FILE_NOT_ALLOWED;
     }
@@ -221,13 +221,13 @@ fn OpenFile(path: *i8, mode: u32, result: *mut u32) -> u32 {
 }
 
 fn CommitHandle(slot: u32) -> u32 {
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     if handle.mode == OPEN_READ || !handle.dirty {
         return FILE_OK;
     }
 
-    let code = WriteFile(&handle.path[0] as *i8, handle.data as *u8, handle.size);
+    let code = WriteFile(&handle.path[0] as *u8, handle.data as *u8, handle.size);
 
     if code == FILE_OK {
         handle.dirty = false;
@@ -236,7 +236,7 @@ fn CommitHandle(slot: u32) -> u32 {
     code
 }
 
-fn CloseFile(slot: u32) -> u32 {
+pub fn CloseFile(slot: u32) -> u32 {
     if !IsOwnedHandle(slot) {
         return FILE_BAD_HANDLE;
     }
@@ -246,39 +246,35 @@ fn CloseFile(slot: u32) -> u32 {
     code
 }
 
-fn CloseProcessFiles(owner: u32, save: bool) {
-    let mut slot: u32 = 0;
-
-    while slot < MAX_HANDLES {
-        if handles[slot as usize].used && handles[slot as usize].owner == owner {
+pub fn CloseProcessFiles(owner: u32, save: bool) {
+    for slot in 0..MAX_HANDLES {
+        if unsafe { handles[slot as usize].used && handles[slot as usize].owner == owner } {
             if save {
                 CommitHandle(slot);
             }
 
             ReleaseHandle(slot);
         }
-
-        slot += 1;
     }
 }
 
-fn GetFileSize(slot: u32, size: *mut u32) -> u32 {
+pub fn GetFileSize(slot: u32, size: &mut u32) -> u32 {
     if !IsOwnedHandle(slot) {
         return FILE_BAD_HANDLE;
     }
 
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     *size = if handle.mode != OPEN_READ { handle.size } else { handle.file.size };
     FILE_OK
 }
 
-fn ReadHandle(slot: u32, buffer: *mut u8, count: u32, read: *mut u32) -> u32 {
+pub fn ReadHandle(slot: u32, buffer: *mut u8, count: u32, read: &mut u32) -> u32 {
     if !IsOwnedHandle(slot) {
         return FILE_BAD_HANDLE;
     }
 
-    let handle = &mut handles[slot as usize];
+    let handle = unsafe { &mut handles[slot as usize] };
 
     if handle.mode == OPEN_WRITE || handle.mode == OPEN_APPEND {
         return FILE_NOT_ALLOWED;
@@ -305,18 +301,18 @@ fn ReadHandle(slot: u32, buffer: *mut u8, count: u32, read: *mut u32) -> u32 {
     FILE_OK
 }
 
-fn WriteHandle(slot: u32, data: *u8, count: u32) -> u32 {
+pub fn WriteHandle(slot: u32, data: *u8, count: u32) -> u32 {
     if !IsOwnedHandle(slot) {
         return FILE_BAD_HANDLE;
     }
 
-    let mode = handles[slot as usize].mode;
+    let mode = unsafe { handles[slot as usize].mode };
 
     if mode == OPEN_READ {
         return FILE_NOT_ALLOWED;
     }
 
-    let start = if mode == OPEN_APPEND { handles[slot as usize].size } else { handles[slot as usize].position };
+    let start = if mode == OPEN_APPEND { unsafe { handles[slot as usize].size } } else { unsafe { handles[slot as usize].position } };
 
     if count > 0xFFFFFFFF - start {
         return FILE_NO_SPACE;
@@ -328,12 +324,10 @@ fn WriteHandle(slot: u32, data: *u8, count: u32) -> u32 {
         return FILE_NO_MEMORY;
     }
 
-    let handle = &mut handles[slot as usize];
-    let mut i = handle.size;
+    let handle = unsafe { &mut handles[slot as usize] };
 
-    while i < start {
-        handle.data[i as usize] = 0;
-        i += 1;
+    for i in handle.size..start {
+        unsafe { handle.data[i as usize] = 0; }
     }
 
     CopyBytes(handle.data + start as usize, data, count);
@@ -347,7 +341,7 @@ fn WriteHandle(slot: u32, data: *u8, count: u32) -> u32 {
     FILE_OK
 }
 
-fn SeekHandle(slot: u32, offset: i32, origin: u32, position: *mut u32) -> u32 {
+pub fn SeekHandle(slot: u32, offset: i32, origin: u32, position: &mut u32) -> u32 {
     if !IsOwnedHandle(slot) {
         return FILE_BAD_HANDLE;
     }
@@ -359,7 +353,7 @@ fn SeekHandle(slot: u32, offset: i32, origin: u32, position: *mut u32) -> u32 {
     let mut base: u32 = 0;
 
     if origin == SEEK_CURRENT {
-        base = handles[slot as usize].position;
+        unsafe { base = handles[slot as usize].position; }
     } else if origin == SEEK_END {
         let code = GetFileSize(slot, &mut base);
 
@@ -374,7 +368,7 @@ fn SeekHandle(slot: u32, offset: i32, origin: u32, position: *mut u32) -> u32 {
         return FILE_BAD_POSITION;
     }
 
-    handles[slot as usize].position = target as u32;
+    unsafe { handles[slot as usize].position = target as u32; }
     *position = target as u32;
     FILE_OK
 }

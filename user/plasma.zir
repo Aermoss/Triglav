@@ -1,0 +1,201 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{TriglavConsoleRead, Write, WriteLine};
+use std::time::Instant;
+use Common::Graphics::*;
+
+const SYSTEM_CONSOLE_PENDING: u32 = 43;
+const FINEST_BLOCK: u32 = 2;
+const COARSEST_BLOCK: u32 = 16;
+const BALL_COUNT: usize = 6;
+const BALL_SIZE: i32 = 32;
+const PALETTE_SIZE: usize = 256;
+
+fn Wave(x: u32) -> i32 {
+    let phase = (x & 255) as i32;
+    let half = phase & 127;
+    let value = half * (128 - half) / 32;
+
+    if phase < 128 { value } else { -value }
+}
+
+fn Channel(value: i32) -> u32 {
+    if value < 0 { 0 } else if value > 255 { 255 } else { value as u32 }
+}
+
+fn KeyPending() -> bool {
+    GraphicsCall(SYSTEM_CONSOLE_PENDING, 0) == 1
+}
+
+fn ReadKey() -> u8 {
+    let mut key: u8 = 0;
+    unsafe { TriglavConsoleRead(&mut key, 1); }
+    key
+}
+
+class Ball {
+    pub x: i32,
+    pub y: i32,
+    pub dx: i32,
+    pub dy: i32,
+    pub color: u32;
+
+    Ball(&mut this, x: i32, y: i32, dx: i32, dy: i32, color: u32) {
+        (this.x, this.y, this.dx, this.dy, this.color) = (x, y, dx, dy, color);
+    }
+
+    pub fn Move(&mut this) {
+        this.x += this.dx;
+        this.y += this.dy;
+
+        if this.x < 0 || this.x + BALL_SIZE > GRAPHICS_WIDTH as i32 {
+            this.dx = -this.dx;
+            this.x += 2 * this.dx;
+        }
+
+        if this.y < 0 || this.y + BALL_SIZE > GRAPHICS_HEIGHT as i32 {
+            this.dy = -this.dy;
+            this.y += 2 * this.dy;
+        }
+    }
+}
+
+fn DrawPlasma(screen: &mut Screen, palette: &Vector<u32>, time: u32, block: u32) {
+    let words = unsafe { screen.pixels as *mut u32 };
+    let pairs = block / 2;
+    let mut y: u32 = 0;
+
+    while y < GRAPHICS_HEIGHT {
+        let mut x: u32 = 0;
+
+        while x < GRAPHICS_WIDTH {
+            let value = Wave(x * 3 / 4 + time) + Wave(y + time * 2) + Wave((x + y) / 2 + time * 3) + 384;
+            let pair = palette[(value * 255 / 768) as usize];
+            let mut index = (y * GRAPHICS_WIDTH + x) / 2;
+
+            for _ in 0..(if y + block > GRAPHICS_HEIGHT { GRAPHICS_HEIGHT - y } else { block }) {
+                for word in 0..pairs {
+                    unsafe { words[(index + word) as usize] = pair; }
+                }
+
+                index += GRAPHICS_WIDTH / 2;
+            }
+
+            x += block;
+        }
+
+        y += block;
+    }
+}
+
+fn ShowStatus(fps: u32, mode: u32, paused: bool, block: u32) {
+    let state = if paused { "paused" } else if mode == GRAPHICS_WITH_TEXT { "with text" } else { "no text" };
+    Write("\x1B[1;1H PLASMA  " + String::FromInteger(fps) + " fps  " + String::FromInteger(block) + "x" + String::FromInteger(block) + "  " + state +
+        "   +/- detail  space pause  m mode  q quit\x1B[K");
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut screen = Screen();
+    let mut mode = GRAPHICS_WITH_TEXT;
+
+    if !screen.Open(mode) {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    Write("\x1B[0m\x1B[2J\x1B[H");
+    let mut palette = Vector<u32>();
+
+    for i in 0..PALETTE_SIZE {
+        let phase = i as u32;
+        let color = Rgb(Channel(128 + Wave(phase)), Channel(128 + Wave(phase + 85)), Channel(128 + Wave(phase + 170)));
+        palette.PushBack(color | (color << 16));
+    }
+
+    let mut balls = Vector<Ball>();
+    balls.PushBack(Ball(40, 60, 5, 3, Rgb(255, 255, 255)));
+    balls.PushBack(Ball(300, 200, -4, 5, Rgb(0, 0, 0)));
+    balls.PushBack(Ball(500, 100, 6, -3, Rgb(255, 64, 64)));
+    balls.PushBack(Ball(120, 380, -3, -4, Rgb(64, 255, 64)));
+    balls.PushBack(Ball(420, 300, 4, 4, Rgb(64, 96, 255)));
+    balls.PushBack(Ball(220, 40, -5, 2, Rgb(255, 220, 0)));
+
+    let mut time: u32 = 0;
+    let mut paused = false;
+    let mut counted: u32 = 0;
+    let mut fps: u32 = 0;
+    let mut start = Instant::Now();
+    let mut block: u32 = 8;
+    ShowStatus(fps, mode, paused, block);
+
+    loop {
+        while KeyPending() {
+            let key = ReadKey();
+
+            match key {
+                b'q' | b'Q' | b'\x18' | b'\x1B' => {
+                    screen.Close();
+                    Write("\x1B[0m\x1B[2J\x1B[H");
+                    return 0;
+                },
+                b' ' => {
+                    paused = !paused;
+                    ShowStatus(fps, mode, paused, block);
+                },
+                b'm' | b'M' => {
+                    mode = if mode == GRAPHICS_WITH_TEXT { GRAPHICS_ONLY } else { GRAPHICS_WITH_TEXT };
+                    screen.Open(mode);
+                    ShowStatus(fps, mode, paused, block);
+                },
+                _ if (key == b'+' || key == b'=') && block > FINEST_BLOCK => {
+                    block /= 2;
+                    ShowStatus(fps, mode, paused, block);
+                },
+                b'-' if block < COARSEST_BLOCK => {
+                    block *= 2;
+                    ShowStatus(fps, mode, paused, block);
+                },
+                _ => {}
+            }
+        }
+
+        DrawPlasma(&mut screen, &palette, time, block);
+
+        for i in 0..BALL_COUNT {
+            if !paused {
+                balls[i].Move();
+            }
+
+            screen.Fill(balls[i].x, balls[i].y, BALL_SIZE, BALL_SIZE, balls[i].color);
+        }
+
+        screen.Present();
+
+        if !paused {
+            time += 1;
+        }
+
+        counted += 1;
+
+        if start.ElapsedMilliseconds() >= 1000 {
+            fps = counted;
+            counted = 0;
+            start = Instant::Now();
+            ShowStatus(fps, mode, paused, block);
+        }
+    }
+}

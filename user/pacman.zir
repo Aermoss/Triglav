@@ -1,0 +1,295 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use std::time::Instant;
+use Common::Arcade::{ARCADE_EXIT, ArcadeScreen, Pending, ReadKey, Sleep};
+
+const WIDTH: i32 = 21;
+const HEIGHT: i32 = 11;
+const CELL_COUNT: usize = (WIDTH * HEIGHT) as usize;
+const BEACON_COUNT: u32 = 4;
+const MAZE_COUNT: u32 = 3;
+const STEP_INTERVAL: u32 = 170;
+const POLL_INTERVAL: u32 = 10;
+const GUARD_INTERVAL: u32 = 3;
+const FREEZE_STEPS: u32 = 6;
+
+static mazes: [[&str; HEIGHT as usize]; MAZE_COUNT as usize] = [
+    [
+        "#####################",
+        "#@ *#       #      E#",
+        "# # # ##### # ##### #",
+        "# #   #   #       # #",
+        "# ##### # ##### # # #",
+        "#   *   #       # * #",
+        "### # # ####### ### #",
+        "#   # #   *       # #",
+        "# ### ### # ##### # #",
+        "#        G#         #",
+        "#####################"
+    ],
+    [
+        "#####################",
+        "#@   #   *     #   E#",
+        "### ## ####### # # ##",
+        "#    # #   #     #  #",
+        "# ## # # # ##### ## #",
+        "# *    # # *   #    #",
+        "# ###### ##### # ## #",
+        "#      #    *#   #  #",
+        "###### ###### ## # ##",
+        "#     G         #   #",
+        "#####################"
+    ],
+    [
+        "#####################",
+        "#  *    #      #   E#",
+        "# ##### # #### # #  #",
+        "# #     #    # # #  #",
+        "# # ## ##### # # # ##",
+        "# #  #     * #   #  #",
+        "# ## ##### # ### ## #",
+        "# @    ### #   #  * #",
+        "##### # # # # ### # #",
+        "#*    # G         # #",
+        "#####################"
+    ]
+];
+
+static offsets: [i32; 4] = [-WIDTH, -1, WIDTH, 1];
+
+fn DirectionKey(key: u8) -> i32 {
+    match key {
+        b'w' | b'W' => -WIDTH,
+        b's' | b'S' => WIDTH,
+        b'a' | b'A' => -1,
+        b'd' | b'D' => 1,
+        _ => 0
+    }
+}
+
+enum GameState: u32 { Ready, Playing, Caught, Cleared, Escaped }
+
+class Game {
+    cells: [u8; CELL_COUNT] = undefined,
+    player: i32 = undefined,
+    guard: i32 = undefined,
+    maze_index: u32,
+    beacons: u32 = undefined,
+    freeze: u32 = undefined,
+    guard_wait: u32 = undefined,
+    direction: i32 = undefined,
+    turn: i32 = undefined,
+    pub state = GameState::Ready;
+
+    Game(&mut this) {
+        this.maze_index = 0;
+        this.LoadMaze();
+    }
+
+    pub fn Retry(&mut this) {
+        if this.state == GameState::Escaped {
+            this.maze_index = 0;
+        }
+        this.LoadMaze();
+    }
+
+    pub fn Advance(&mut this) {
+        this.maze_index += 1;
+        this.LoadMaze();
+    }
+
+    pub fn StepInterval(&this) -> u32 {
+        STEP_INTERVAL - this.maze_index * 10
+    }
+
+    fn LoadMaze(&mut this) {
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let cell = y * WIDTH + x;
+                let tile = mazes[this.maze_index as usize][y as usize][x as usize];
+                if tile == b'@' {
+                    this.player = cell;
+                } else if tile == b'G' {
+                    this.guard = cell;
+                }
+                this.cells[cell as usize] = if tile == b'@' || tile == b'G' { b' ' } else { tile };
+            }
+        }
+
+        this.beacons = 0;
+        this.freeze = 0;
+        this.guard_wait = GUARD_INTERVAL;
+        this.direction = 0;
+        this.turn = 0;
+        this.state = GameState::Ready;
+    }
+
+    pub fn Steer(&mut this, direction: i32) {
+        this.turn = direction;
+        this.state = GameState::Playing;
+    }
+
+    fn Walkable(&this, cell: i32) -> bool {
+        this.cells[cell as usize] != b'#'
+    }
+
+    fn MoveGuard(&mut this) {
+        let mut first_step: [i32; CELL_COUNT] = undefined;
+        let mut queue: [i32; CELL_COUNT] = undefined;
+        for i in 0..CELL_COUNT {
+            first_step[i] = -1;
+        }
+
+        first_step[this.guard as usize] = this.guard;
+        queue[0] = this.guard;
+        let mut read: usize = 0;
+        let mut count: usize = 1;
+        while read < count {
+            let current = queue[read];
+            read += 1;
+            for i in 0..4usize {
+                let next = current + offsets[i];
+                if this.Walkable(next) && first_step[next as usize] == -1 {
+                    let step = if current == this.guard { next } else { first_step[current as usize] };
+                    if next == this.player {
+                        this.guard = step;
+                        return;
+                    }
+                    first_step[next as usize] = step;
+                    queue[count] = next;
+                    count += 1;
+                }
+            }
+        }
+    }
+
+    pub fn Step(&mut this) {
+        if this.Walkable(this.player + this.turn) {
+            this.direction = this.turn;
+        }
+        if this.Walkable(this.player + this.direction) {
+            this.player += this.direction;
+        }
+
+        if this.player == this.guard {
+            this.state = GameState::Caught;
+            return;
+        }
+
+        let cell = this.player as usize;
+        if this.cells[cell] == b'*' {
+            this.cells[cell] = b' ';
+            this.beacons += 1;
+            this.freeze = FREEZE_STEPS - this.maze_index;
+            this.guard_wait = GUARD_INTERVAL;
+            return;
+        }
+        if this.cells[cell] == b'E' && this.beacons == BEACON_COUNT {
+            this.state = if this.maze_index + 1 == MAZE_COUNT { GameState::Escaped } else { GameState::Cleared };
+            return;
+        }
+
+        if this.freeze > 0 {
+            this.freeze -= 1;
+        } else {
+            this.guard_wait -= 1;
+            if this.guard_wait == 0 {
+                this.MoveGuard();
+                this.guard_wait = GUARD_INTERVAL;
+                if this.player == this.guard {
+                    this.state = GameState::Caught;
+                }
+            }
+        }
+    }
+
+    pub fn Draw(&this, screen: &mut ArcadeScreen) {
+        let mut tiles: [u8; CELL_COUNT] = undefined;
+        for i in 0..CELL_COUNT {
+            let cell = i as i32;
+            tiles[i] = if cell == this.guard { b'G' } else if cell == this.player { b'@' } else { this.cells[i] };
+        }
+
+        let guard = if this.state == GameState::Ready { "idle" } else if this.freeze > 0 { "frozen" } else { "hunting" };
+        let mut score = "Beacons: " + String::FromInteger(this.beacons) + "/" + String::FromInteger(BEACON_COUNT) + "  Guard: " + guard;
+        score += "  Maze: " + String::FromInteger(this.maze_index + 1) + "/" + String::FromInteger(MAZE_COUNT);
+        let status = match this.state {
+            GameState::Ready => "Press a direction to start.",
+            GameState::Playing => "Light every beacon (*) and reach the exit (E).",
+            GameState::Caught => "Guard caught you. Press R to try again.",
+            GameState::Cleared => "Maze cleared! Press Space for the next maze.",
+            GameState::Escaped => "You escaped! Press R to play again."
+        };
+        screen.Draw("PAC-MAN", &score, &tiles, WIDTH as usize, HEIGHT as usize, "Arrows/WASD steer  R retry", status);
+    }
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    if args.Length() != 1 {
+        WriteLine("Usage: pacman");
+        return 1;
+    }
+
+    let mut game = Game();
+    let mut escape: u32 = 0;
+    let mut last_step = Instant::Now();
+    let mut screen = ArcadeScreen();
+    game.Draw(&mut screen);
+
+    loop {
+        let fits = screen.Fits(WIDTH as usize, HEIGHT as usize);
+        let mut redraw = false;
+        if !fits || screen.paused || game.state != GameState::Playing || Pending() {
+            let key = ReadKey(&mut escape);
+            if key == ARCADE_EXIT {
+                screen.Close();
+                return 0;
+            }
+            if screen.HandleKey(key) {
+                last_step = Instant::Now();
+                redraw = true;
+            } else if fits && !screen.paused {
+                if key == b'r' || key == b'R' {
+                    game.Retry();
+                    redraw = true;
+                } else if key == b' ' && game.state == GameState::Cleared {
+                    game.Advance();
+                    redraw = true;
+                } else if game.state == GameState::Ready || game.state == GameState::Playing {
+                    let direction = DirectionKey(key);
+                    if direction != 0 {
+                        if game.state == GameState::Ready {
+                            last_step = Instant::Now();
+                            redraw = true;
+                        }
+                        game.Steer(direction);
+                    }
+                }
+            }
+        }
+        if fits && !screen.paused && game.state == GameState::Playing && last_step.ElapsedMilliseconds() >= game.StepInterval() {
+            game.Step();
+            last_step = Instant::Now();
+            redraw = true;
+        }
+        if redraw {
+            game.Draw(&mut screen);
+        }
+        Sleep(POLL_INTERVAL);
+    }
+}

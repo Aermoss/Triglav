@@ -14,24 +14,27 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::io::WriteLine;
+use Common::System::{FILE_NOT_ALLOWED, FILE_OK};
 
 const SYSTEM_KILL: u32 = 27;
 
 fn KillProcess(process: u32) -> u32 {
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_KILL), a0(process) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_KILL), a0(process) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
     result
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
-    let process = match if args.Length() == 2 { args[1].ToUnsignedInteger() } else { Option<u32>::None } {
-        Option<u32>::Some(process) => process,
-        Option<u32>::None => {
+fn Main(args: Vector<String>) -> i32 {
+    let process = match if args.Length() == 2 { args[1].ToUnsignedInteger() } else { None } {
+        Some(process) => process,
+        None => {
             WriteLine("Usage: kill <pid>");
             return 1;
         }

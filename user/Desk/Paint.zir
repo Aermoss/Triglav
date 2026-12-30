@@ -1,0 +1,659 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Draw::*;
+use Common::GUI::*;
+use Common::Input::MOUSE_RIGHT;
+use Common::Widgets::*;
+use Desk::Bitmap::{LoadBitmap, SaveBitmap};
+use Desk::Shared::*;
+
+const CANVAS_WIDTH: i32 = 560;
+pub const CANVAS_HEIGHT: i32 = 360;
+const CANVAS_MARGIN: i32 = 8;
+const PAINT_TOOLBAR: i32 = 40;
+pub const PAINT_WIDTH: i32 = CANVAS_WIDTH + 2 * CANVAS_MARGIN + 2;
+pub const PAINT_HEIGHT: i32 = PAINT_TOOLBAR + CANVAS_HEIGHT + 2 * CANVAS_MARGIN + TITLE_HEIGHT + 1;
+const TOOL_PEN: i32 = 0;
+const TOOL_LINE: i32 = 1;
+const TOOL_BOX: i32 = 2;
+const TOOL_OVAL: i32 = 3;
+const TOOL_FILL: i32 = 4;
+const TOOL_ERASE: i32 = 5;
+const TOOL_COUNT: i32 = 6;
+const TOOL_CELL: i32 = 28;
+const TOOL_GAP: i32 = 4;
+const SIZE_COUNT: i32 = 3;
+const SIZE_LEFT: i32 = 8 + TOOL_COUNT * (TOOL_CELL + TOOL_GAP) + 8;
+const CURRENT_LEFT: i32 = SIZE_LEFT + SIZE_COUNT * (TOOL_CELL + TOOL_GAP) + 8;
+const SWATCH: i32 = 15;
+const SWATCH_GAP: i32 = 2;
+const SWATCH_LEFT: i32 = CURRENT_LEFT + TOOL_CELL + 10;
+const PAINT_COLORS: u32 = 16;
+const PAINT_NEW: u32 = 1;
+const PAINT_DO_NEW: u32 = 2;
+const PAINT_OPEN: u32 = 3;
+const PAINT_DO_OPEN: u32 = 4;
+const PAINT_SAVE: u32 = 5;
+const PAINT_SAVE_AS: u32 = 6;
+const PAINT_DO_SAVE_AS: u32 = 7;
+const PAINT_UNDO: u32 = 8;
+const PAINT_DISCARD: u32 = 9;
+const PAINT_TOOL: u32 = 16;
+
+static paint_colors: [u32; 16] = [0x000000, 0xFFFFFF, 0x7F7F7F, 0xC3C3C3, 0xD03030, 0xFF8A2A, 0xFFD83A, 0x7ED957, 0x228B4A, 0x35C6D0, 0x2F7BFF, 0x26308F, 0x9A52DC, 0xFF78C8, 0x8C5A32, 0xF5D2AA];
+static paint_sizes: [i32; 3] = [2, 5, 11];
+
+fn ToolName(tool: i32) -> &str {
+    match tool {
+        0 => "Pen", 1 => "Line", 2 => "Rectangle", 3 => "Oval", 4 => "Fill", _ => "Eraser"
+    }
+}
+
+fn ToolKey(tool: i32) -> &str {
+    match tool {
+        0 => "P", 1 => "L", 2 => "R", 3 => "O", 4 => "F", _ => "E"
+    }
+}
+
+fn PaintBrush(surface: &mut Surface, x: i32, y: i32, size: i32, color: u32) {
+    if size <= 2 {
+        surface.Fill(x - size / 2, y - size / 2, size, size, color);
+        return;
+    }
+
+    let radius = size / 2;
+    let mut dy = -radius;
+
+    while dy <= radius {
+        let half = SquareRoot(radius * radius - dy * dy);
+        surface.Fill(x - half, y + dy, 2 * half + 1, 1, color);
+        dy += 1;
+    }
+}
+
+fn PaintStroke(surface: &mut Surface, x0: i32, y0: i32, x1: i32, y1: i32, size: i32, color: u32) {
+    let dx = if x1 > x0 { x1 - x0 } else { x0 - x1 };
+    let dy = if y1 > y0 { y0 - y1 } else { y1 - y0 };
+    let step_x = if x0 < x1 { 1 } else { -1 };
+    let step_y = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx + dy;
+    let mut x = x0;
+    let mut y = y0;
+
+    loop {
+        PaintBrush(surface, x, y, size, color);
+
+        if x == x1 && y == y1 {
+            break;
+        }
+
+        let twice = 2 * error;
+
+        if twice >= dy {
+            error += dy;
+            x += step_x;
+        }
+
+        if twice <= dx {
+            error += dx;
+            y += step_y;
+        }
+    }
+}
+
+fn PaintBox(surface: &mut Surface, x0: i32, y0: i32, x1: i32, y1: i32, size: i32, color: u32) {
+    PaintStroke(surface, x0, y0, x1, y0, size, color);
+    PaintStroke(surface, x1, y0, x1, y1, size, color);
+    PaintStroke(surface, x1, y1, x0, y1, size, color);
+    PaintStroke(surface, x0, y1, x0, y0, size, color);
+}
+
+fn PaintOval(surface: &mut Surface, x0: i32, y0: i32, x1: i32, y1: i32, size: i32, color: u32) {
+    let center_x = (x0 + x1) / 2;
+    let center_y = (y0 + y1) / 2;
+    let a = (if x1 > x0 { x1 - x0 } else { x0 - x1 }) / 2;
+    let b = (if y1 > y0 { y1 - y0 } else { y0 - y1 }) / 2;
+
+    if a == 0 || b == 0 {
+        PaintStroke(surface, x0, y0, x1, y1, size, color);
+        return;
+    }
+
+    let mut previous_x = center_x - a;
+    let mut previous_y = 0;
+    let mut x = -a;
+
+    while x <= a {
+        let inner = (a * a - x * x) as u32;
+        let y = SquareRoot((inner * (b * b) as u32 / (a * a) as u32) as i32);
+        PaintStroke(surface, previous_x, center_y - previous_y, center_x + x, center_y - y, size, color);
+        PaintStroke(surface, previous_x, center_y + previous_y, center_x + x, center_y + y, size, color);
+        previous_x = center_x + x;
+        previous_y = y;
+        x += 1;
+    }
+}
+
+fn PushSpans(surface: &Surface, stack: &mut Vector<i32>, left: i32, right: i32, y: i32, target: u16) {
+    if y < 0 || y >= surface.height {
+        return;
+    }
+
+    let row = surface.At(0, y);
+    let mut inside = false;
+
+    for x in left..(right + 1) {
+        let matches = unsafe { row[x as usize] == target };
+
+        if matches && !inside {
+            stack.PushBack(x);
+            stack.PushBack(y);
+        }
+
+        inside = matches;
+    }
+}
+
+fn FloodFill(surface: &mut Surface, x: i32, y: i32, color: u32) {
+    let target = unsafe { surface.At(x, y)[0] };
+    let fill = color as u16;
+
+    if target == fill {
+        return;
+    }
+
+    let mut stack = Vector<i32>();
+    stack.PushBack(x);
+    stack.PushBack(y);
+
+    while stack.Length() >= 2 {
+        let row_y = stack[stack.Length() - 1];
+        let seed_x = stack[stack.Length() - 2];
+        stack.PopBack();
+        stack.PopBack();
+        let row = surface.At(0, row_y);
+
+        if unsafe { row[seed_x as usize] != target } {
+            continue;
+        }
+
+        let mut left = seed_x;
+        let mut right = seed_x;
+
+        while unsafe { left > 0 && row[(left - 1) as usize] == target } {
+            left -= 1;
+        }
+
+        while unsafe { right < surface.width - 1 && row[(right + 1) as usize] == target } {
+            right += 1;
+        }
+
+        for i in left..(right + 1) {
+            unsafe { row[i as usize] = fill; }
+        }
+
+        PushSpans(surface, &mut stack, left, right, row_y - 1, target);
+        PushSpans(surface, &mut stack, left, right, row_y + 1, target);
+    }
+}
+
+pub class PaintApp: App {
+    pub path = String(),
+    canvas = Surface(),
+    undo = Surface(),
+    has_undo = false,
+    can_undo = false,
+    modified = false,
+    discarded = false,
+    tool: i32 = TOOL_PEN,
+    color: u32 = 0,
+    size = 1,
+    drawing = false,
+    start_x = 0,
+    start_y = 0,
+    last_x = 0,
+    last_y = 0;
+
+    PaintApp(&mut this, path: &String): App("Paint", ICON_PAINT) {
+        this.background = Hex(0x9A9AA2);
+        this.canvas.Allocate(CANVAS_WIDTH, CANVAS_HEIGHT);
+        this.canvas.Fill(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT, WHITE);
+        this.has_undo = Affordable(PAINT_WIDTH, PAINT_HEIGHT + CANVAS_HEIGHT);
+
+        if this.has_undo {
+            this.undo.Allocate(CANVAS_WIDTH, CANVAS_HEIGHT);
+        }
+
+        let mut file = MakeMenu("File");
+        file.Add("New", "Ctrl+N", PAINT_NEW);
+        file.Add("New Window", "", COMMAND_LAUNCH_PAINT_NEW);
+        file.Add("Open...", "Ctrl+O", PAINT_OPEN);
+        file.Separator();
+        file.Add("Save", "Ctrl+S", PAINT_SAVE);
+        file.Add("Save As...", "", PAINT_SAVE_AS);
+        this.menus.PushBack(file);
+        let mut edit = MakeMenu("Edit");
+        edit.Add("Undo", "Ctrl+Z", PAINT_UNDO);
+        edit.Separator();
+        edit.Add("Clear Picture", "", PAINT_NEW);
+        this.menus.PushBack(edit);
+        this.menus.PushBack(this.ToolMenu());
+
+        if !path.Empty() {
+            this.Open(path);
+        }
+    }
+
+    fn ToolMenu(&this) -> Menu {
+        let mut tools = MakeMenu("Tools");
+
+        for i in 0..TOOL_COUNT {
+            tools.Add(ToolName(i), ToolKey(i), PAINT_TOOL + i as u32);
+        }
+
+        tools
+    }
+
+    pub fn Title(&this) -> String {
+        let name = if this.path.Empty() { "Untitled".ToString() } else { PathName(&this.path) };
+        if this.modified { name + " - Edited" } else { name }
+    }
+
+    fn UpdateTitle(&mut this) {
+        if let Some(window) = this.window {
+            let title = this.Title();
+
+            if title != window.title {
+                window.title = title;
+                this.GetDesktop().Damage(&window.frame);
+            }
+        }
+    }
+
+    fn Remember(&mut this) {
+        if this.has_undo {
+            this.undo.Blit(&this.canvas, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT, 0, 0);
+            this.can_undo = true;
+        }
+    }
+
+    fn Changed(&mut this) {
+        if !this.modified {
+            this.modified = true;
+            this.UpdateTitle();
+        }
+
+        this.Invalidate();
+    }
+
+    fn Open(&mut this, path: &String) {
+        let mut image = Surface();
+        let error = LoadBitmap(path, &mut image);
+
+        if !error.Empty() {
+            if this.desktop.IsSome() {
+                this.GetDesktop().Notify(Some(this), "Paint", &error);
+            }
+
+            return;
+        }
+
+        this.Remember();
+        this.canvas.Fill(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT, WHITE);
+        this.canvas.Blit(&image, 0, 0, Min(image.width, CANVAS_WIDTH), Min(image.height, CANVAS_HEIGHT), 0, 0);
+        this.path = path.Copy();
+        this.modified = false;
+        this.UpdateTitle();
+        this.Invalidate();
+    }
+
+    fn Save(&mut this) {
+        if this.path.Empty() {
+            this.Command(PAINT_SAVE_AS);
+            return;
+        }
+
+        if !SaveBitmap(&this.path, &this.canvas) {
+            this.GetDesktop().Notify(Some(this), "Paint", "The picture could not be saved.");
+            return;
+        }
+
+        this.modified = false;
+        this.UpdateTitle();
+        this.GetDesktop().ReloadAll();
+    }
+
+    fn Ink(&this) -> u32 {
+        if this.tool == TOOL_ERASE { WHITE } else { Hex(paint_colors[this.color as usize]) }
+    }
+
+    fn Brush(&this) -> i32 {
+        if this.tool == TOOL_ERASE { paint_sizes[this.size as usize] * 2 + 4 } else { paint_sizes[this.size as usize] }
+    }
+
+    fn Shape(&mut this, surface: &mut Surface, dx: i32, dy: i32) {
+        let ink = this.Ink();
+        let brush = this.Brush();
+        let x0 = this.start_x + dx;
+        let y0 = this.start_y + dy;
+        let x1 = this.last_x + dx;
+        let y1 = this.last_y + dy;
+
+        match this.tool {
+            TOOL_LINE => { PaintStroke(surface, x0, y0, x1, y1, brush, ink); },
+            TOOL_BOX => { PaintBox(surface, x0, y0, x1, y1, brush, ink); },
+            TOOL_OVAL => { PaintOval(surface, x0, y0, x1, y1, brush, ink); },
+            _ => {}
+        }
+    }
+
+    fn Shaping(&this) -> bool {
+        this.drawing && (this.tool == TOOL_LINE || this.tool == TOOL_BOX || this.tool == TOOL_OVAL)
+    }
+
+    fn Toolbar(&mut this, x: i32, y: i32) {
+        if y < 6 || y >= 6 + TOOL_CELL {
+            return;
+        }
+
+        if x >= 8 && x < SIZE_LEFT - 8 && (x - 8) % (TOOL_CELL + TOOL_GAP) < TOOL_CELL {
+            this.tool = (x - 8) / (TOOL_CELL + TOOL_GAP);
+        } else if x >= SIZE_LEFT && x < CURRENT_LEFT - 8 && (x - SIZE_LEFT) % (TOOL_CELL + TOOL_GAP) < TOOL_CELL {
+            this.size = (x - SIZE_LEFT) / (TOOL_CELL + TOOL_GAP);
+        } else if x >= SWATCH_LEFT && x < SWATCH_LEFT + 8 * (SWATCH + SWATCH_GAP) {
+            let column = (x - SWATCH_LEFT) / (SWATCH + SWATCH_GAP);
+            let row = if y < 6 + SWATCH + SWATCH_GAP / 2 { 0 } else { 1 };
+            this.color = (row * 8 + column) as u32;
+
+            if this.tool == TOOL_ERASE {
+                this.tool = TOOL_PEN;
+            }
+        }
+
+        this.Invalidate();
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32, button: u32) {
+        if button == MOUSE_RIGHT {
+            return;
+        }
+
+        if y < PAINT_TOOLBAR {
+            this.Toolbar(x, y);
+            return;
+        }
+
+        let cx = x - CANVAS_MARGIN;
+        let cy = y - PAINT_TOOLBAR - CANVAS_MARGIN;
+
+        if cx < 0 || cy < 0 || cx >= CANVAS_WIDTH || cy >= CANVAS_HEIGHT {
+            return;
+        }
+
+        this.Remember();
+
+        if this.tool == TOOL_FILL {
+            FloodFill(&mut this.canvas, cx, cy, this.Ink());
+            this.Changed();
+            return;
+        }
+
+        this.drawing = true;
+        this.start_x = cx;
+        this.start_y = cy;
+        this.last_x = cx;
+        this.last_y = cy;
+
+        if this.tool == TOOL_PEN || this.tool == TOOL_ERASE {
+            PaintBrush(&mut this.canvas, cx, cy, this.Brush(), this.Ink());
+            this.Changed();
+        }
+    }
+
+    pub override fn MouseDrag(&mut this, x: i32, y: i32) {
+        if !this.drawing {
+            return;
+        }
+
+        let cx = Clamp(x - CANVAS_MARGIN, -16, CANVAS_WIDTH + 16);
+        let cy = Clamp(y - PAINT_TOOLBAR - CANVAS_MARGIN, -16, CANVAS_HEIGHT + 16);
+
+        if this.tool == TOOL_PEN || this.tool == TOOL_ERASE {
+            PaintStroke(&mut this.canvas, this.last_x, this.last_y, cx, cy, this.Brush(), this.Ink());
+            this.last_x = cx;
+            this.last_y = cy;
+            this.Changed();
+        } else {
+            this.last_x = Clamp(cx, 0, CANVAS_WIDTH - 1);
+            this.last_y = Clamp(cy, 0, CANVAS_HEIGHT - 1);
+            this.Invalidate();
+        }
+    }
+
+    pub override fn MouseUp(&mut this, x: i32, y: i32) {
+        if this.Shaping() {
+            this.Shape(&mut this.canvas, 0, 0);
+            this.Changed();
+        }
+
+        this.drawing = false;
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        let lower = if key >= 'A' as u32 && key <= 'Z' as u32 { key + 32 } else { key };
+
+        if key == CONTROL_Z {
+            this.Command(PAINT_UNDO);
+        } else if key == CONTROL_S {
+            this.Command(PAINT_SAVE);
+        } else if key == CONTROL_O {
+            this.Command(PAINT_OPEN);
+        } else if key == CONTROL_N {
+            this.Command(PAINT_NEW);
+        } else if lower == 'p' as u32 {
+            this.tool = TOOL_PEN;
+        } else if lower == 'l' as u32 {
+            this.tool = TOOL_LINE;
+        } else if lower == 'r' as u32 {
+            this.tool = TOOL_BOX;
+        } else if lower == 'o' as u32 {
+            this.tool = TOOL_OVAL;
+        } else if lower == 'f' as u32 {
+            this.tool = TOOL_FILL;
+        } else if lower == 'e' as u32 {
+            this.tool = TOOL_ERASE;
+        } else if key == '+' as u32 || key == '=' as u32 || key == ']' as u32 {
+            this.size = Min(this.size + 1, SIZE_COUNT - 1);
+        } else if key == '-' as u32 || key == '[' as u32 {
+            this.size = Max(this.size - 1, 0);
+        } else if key >= '1' as u32 && key <= '8' as u32 {
+            this.color = key - '1' as u32;
+        }
+
+        this.Invalidate();
+    }
+
+    pub override fn ContextMenu(&mut this, x: i32, y: i32) -> Menu {
+        let mut menu = this.ToolMenu();
+        menu.Separator();
+        menu.Add("Undo", "Ctrl+Z", PAINT_UNDO);
+        menu
+    }
+
+    pub override fn Unsaved(&mut this) -> bool {
+        this.modified && !this.discarded
+    }
+
+    pub override fn Closing(&mut this) -> bool {
+        if this.modified && !this.discarded {
+            this.GetDesktop().Alert(Some(this), "Paint", "Discard your unsaved picture?", "Discard", PAINT_DISCARD);
+            return false;
+        }
+
+        true
+    }
+
+    fn SwapUndo(&mut this) {
+        for y in 0..CANVAS_HEIGHT {
+            let current = this.canvas.At(0, y);
+            let saved = this.undo.At(0, y);
+
+            for x in 0..(CANVAS_WIDTH as usize) {
+                let pixel = unsafe { current[x] };
+                unsafe {
+                    current[x] = saved[x];
+                    saved[x] = pixel;
+                }
+            }
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        match command {
+            PAINT_NEW => {
+                if this.modified {
+                    this.GetDesktop().Alert(Some(this), "Paint", "Clear the picture?", "Clear", PAINT_DO_NEW);
+                } else {
+                    this.Command(PAINT_DO_NEW);
+                }
+            },
+            PAINT_DO_NEW => {
+                this.Remember();
+                this.canvas.Fill(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT, WHITE);
+                this.modified = false;
+                this.UpdateTitle();
+                this.Invalidate();
+            },
+            PAINT_OPEN => { this.GetDesktop().Prompt(Some(this), "Open", "Path of the picture to open:", "/Desktop/".ToString(), PAINT_DO_OPEN); },
+            PAINT_DO_OPEN => {
+                let path = this.reply.Copy();
+                this.Open(&path);
+            },
+            PAINT_SAVE => { this.Save(); },
+            PAINT_SAVE_AS => {
+                let name = if this.path.Empty() { "/Desktop/Painting.bmp".ToString() } else { this.path.Copy() };
+                this.GetDesktop().Prompt(Some(this), "Save As", "Save the picture as:", &name, PAINT_DO_SAVE_AS);
+            },
+            PAINT_DO_SAVE_AS => {
+                this.path = this.reply.Copy();
+
+                if !HasExtension(&this.path, ".bmp") {
+                    this.path += ".bmp";
+                }
+
+                this.Save();
+            },
+            PAINT_UNDO => {
+                if this.can_undo {
+                    this.SwapUndo();
+                    this.Changed();
+                }
+            },
+            PAINT_DISCARD => {
+                this.discarded = true;
+                this.Close();
+            },
+            _ if command >= PAINT_TOOL && command < PAINT_TOOL + TOOL_COUNT as u32 => {
+                this.tool = (command - PAINT_TOOL) as i32;
+                this.Invalidate();
+            },
+            COMMAND_LAUNCH_PAINT_NEW => { this.GetDesktop().Dispatch(command, None); },
+            _ => {}
+        }
+    }
+
+    fn DrawTool(&mut this, surface: &mut Surface, tool: i32, x: i32, y: i32, color: u32) {
+        match tool {
+            TOOL_PEN => {
+                surface.Line(x + 8, y + 20, x + 19, y + 9, color);
+                surface.Line(x + 9, y + 20, x + 20, y + 9, color);
+                surface.Line(x + 7, y + 21, x + 9, y + 21, color);
+            },
+            TOOL_LINE => { surface.Line(x + 7, y + 21, x + 21, y + 7, color); },
+            TOOL_BOX => { surface.Frame(x + 7, y + 8, 15, 12, color); },
+            TOOL_OVAL => { PaintOval(surface, x + 6, y + 8, x + 22, y + 20, 1, color); },
+            TOOL_FILL => {
+                surface.Frame(x + 8, y + 11, 11, 10, color);
+                surface.Line(x + 10, y + 11, x + 13, y + 7, color);
+                surface.Line(x + 17, y + 11, x + 14, y + 7, color);
+                surface.Disc(x + 21, y + 18, 2, Hex(paint_colors[this.color as usize]));
+            },
+            _ => {
+                surface.Fill(x + 7, y + 11, 15, 8, Hex(0xF0A0B0));
+                surface.Fill(x + 7, y + 11, 5, 8, Hex(0x6E8CC8));
+                surface.Frame(x + 7, y + 11, 15, 8, color);
+            }
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let width = surface.width;
+        let height = surface.height;
+        let left = CANVAS_MARGIN;
+        let top = PAINT_TOOLBAR + CANVAS_MARGIN;
+        unsafe {
+            surface.Fill(0, 0, width, PAINT_TOOLBAR, WINDOW_FACE);
+            surface.Fill(0, PAINT_TOOLBAR - 1, width, 1, SEPARATOR);
+        }
+        surface.Fill(0, PAINT_TOOLBAR, width, height - PAINT_TOOLBAR, this.background);
+
+        for i in 0..TOOL_COUNT {
+            let x = 8 + i * (TOOL_CELL + TOOL_GAP);
+            let selected = i == this.tool;
+            surface.RoundedFill(x, 6, TOOL_CELL, TOOL_CELL, 6, if selected { unsafe { ACCENT } } else { unsafe { BUTTON_FACE } });
+            this.DrawTool(surface, i, x, 6, if selected { WHITE } else { unsafe { TEXT } });
+        }
+
+        for i in 0..SIZE_COUNT {
+            let x = SIZE_LEFT + i * (TOOL_CELL + TOOL_GAP);
+            let selected = i == this.size;
+            surface.RoundedFill(x, 6, TOOL_CELL, TOOL_CELL, 6, if selected { unsafe { ACCENT } } else { unsafe { BUTTON_FACE } });
+            PaintBrush(surface, x + TOOL_CELL / 2, 6 + TOOL_CELL / 2, paint_sizes[i as usize] + 1, if selected { WHITE } else { unsafe { TEXT } });
+        }
+
+        unsafe { surface.RoundedFill(CURRENT_LEFT, 6, TOOL_CELL, TOOL_CELL, 6, TEXT_DIM); }
+        surface.RoundedFill(CURRENT_LEFT + 2, 8, TOOL_CELL - 4, TOOL_CELL - 4, 5, this.Ink());
+
+        for i in 0..PAINT_COLORS {
+            let x = SWATCH_LEFT + (i % 8) as i32 * (SWATCH + SWATCH_GAP);
+            let y = 6 + (i / 8) as i32 * (SWATCH + SWATCH_GAP);
+
+            if i == this.color && this.tool != TOOL_ERASE {
+                unsafe { surface.Fill(x - 2, y - 2, SWATCH + 4, SWATCH + 4, ACCENT); }
+            }
+
+            surface.Fill(x, y, SWATCH, SWATCH, Hex(paint_colors[i as usize]));
+            surface.Frame(x, y, SWATCH, SWATCH, Hex(0x60606A));
+        }
+
+        let status = ToolName(this.tool).ToString();
+        let status_left = SWATCH_LEFT + 8 * (SWATCH + SWATCH_GAP) + 10;
+
+        if status_left + TextWidth(&status) < width {
+            unsafe { surface.Text(status_left, 13, &status, TEXT_DIM); }
+        }
+
+        surface.Tint(left + 3, top + 3, CANVAS_WIDTH, CANVAS_HEIGHT, BLACK, 10);
+        surface.Blit(&this.canvas, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT, left, top);
+
+        if this.Shaping() {
+            surface.SetClip(MakeRect(left, top, CANVAS_WIDTH, CANVAS_HEIGHT));
+            this.Shape(surface, left, top);
+            surface.ResetClip();
+        }
+    }
+}

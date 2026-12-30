@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::io::WriteLine;
+use Common::System::{ErrorMessage, FILE_OK};
 
 const SYSTEM_DISK_STATISTICS: u32 = 30;
 
@@ -27,16 +28,18 @@ struct DiskStatistics {
 fn GetDiskStatistics(statistics: &mut DiskStatistics) -> u32 {
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_DISK_STATISTICS), a0(statistics as *mut DiskStatistics) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_DISK_STATISTICS), a0(statistics as *mut DiskStatistics) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
     result
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
-    let mut statistics: DiskStatistics;
-    let error = GetDiskStatistics(statistics);
+fn Main(args: Vector<String>) -> i32 {
+    let mut statistics: DiskStatistics = undefined;
+    let error = GetDiskStatistics(&mut statistics);
 
     if error != FILE_OK {
         WriteLine(ErrorMessage(error));

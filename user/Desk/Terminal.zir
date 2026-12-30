@@ -1,0 +1,638 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Draw::{Clamp, Max, Min, Surface};
+use Common::Font::{FONT_HEIGHT, FONT_WIDTH};
+use Common::GUI::{App, ICON_TERMINAL, MakeMenu};
+use Common::Input::*;
+use Common::System::FILE_OK;
+use Common::Widgets::{CharacterString, TERMINAL, TERMINAL_TEXT, TEXT_DIM};
+use Desk::Shared::{COMMAND_LAUNCH_TERMINAL, PathName};
+
+const SYSTEM_TERMINAL_OPEN: u32 = 48;
+const SYSTEM_TERMINAL_CLOSE: u32 = 49;
+const SYSTEM_TERMINAL_SPAWN: u32 = 50;
+const SYSTEM_TERMINAL_READ: u32 = 51;
+const SYSTEM_TERMINAL_WRITE: u32 = 52;
+const TERMINAL_ENDED: u32 = 0xFFFFFFFF;
+const TERMINAL_CHUNK: usize = 2048;
+const TERMINAL_CHUNKS_PER_TICK: u32 = 4;
+const TERMINAL_MARGIN: i32 = 4;
+const DEFAULT_FOREGROUND: u32 = 7;
+const DEFAULT_BACKGROUND: u32 = 0xFF;
+const VT_NORMAL: u32 = 0;
+const VT_ESCAPE: u32 = 1;
+const VT_CSI: u32 = 2;
+const VT_PARAMETERS: usize = 8;
+const TERMINAL_COPY: u32 = 1;
+
+static terminal_palette: [u16; 16] = [
+    0x39E7, 0xFA27, 0x36A9, 0xFEA1, 0x043F, 0xBADE, 0x669F, 0xE73C,
+    0x8C72, 0xFB4C, 0x4F0D, 0xFF0C, 0x44FF, 0xDC7F, 0x8F3F, 0xFFFF
+];
+
+fn OpenTerminalCall() -> u32 {
+    let mut result: u32 = 0;
+    unsafe { volatile asm : a7(SYSTEM_TERMINAL_OPEN) -> { ecall } -> a0(result) : memory; }
+    result
+}
+
+fn CloseTerminalCall(terminal: u32) {
+    unsafe { volatile asm : a7(SYSTEM_TERMINAL_CLOSE), a0(terminal) -> { ecall } : memory; }
+}
+
+fn SpawnTerminalCall(terminal: u32, path: &String, command_line: &String, process: &mut u32) -> u32 {
+    let mut result: u32 = 0;
+    unsafe { volatile asm : a7(SYSTEM_TERMINAL_SPAWN), a0(terminal), a1(path.Data()), a2(command_line.Data()), a3(process as *mut u32) -> { ecall } -> a0(result) : memory; }
+    result
+}
+
+fn ReadTerminalCall(terminal: u32, buffer: *mut u8, capacity: u32) -> u32 {
+    let mut result: u32 = 0;
+    unsafe { volatile asm : a7(SYSTEM_TERMINAL_READ), a0(terminal), a1(buffer), a2(capacity) -> { ecall } -> a0(result) : memory; }
+    result
+}
+
+fn WriteTerminalCall(terminal: u32, data: &str) -> u32 {
+    let mut result: u32 = 0;
+    unsafe { volatile asm : a7(SYSTEM_TERMINAL_WRITE), a0(terminal), a1(data.AsBytes().Data()), a2(data.Length()) -> { ecall } -> a0(result) : memory; }
+    result
+}
+
+fn AsciiFor(code: u32) -> u32 {
+    match code {
+        0xE7 => 'c' as u32,
+        0xC7 => 'C' as u32,
+        0x11F => 'g' as u32,
+        0x11E => 'G' as u32,
+        0x131 => 'i' as u32,
+        0x130 => 'I' as u32,
+        0xF6 => 'o' as u32,
+        0xD6 => 'O' as u32,
+        0x15F => 's' as u32,
+        0x15E => 'S' as u32,
+        0xFC => 'u' as u32,
+        0xDC => 'U' as u32,
+        _ => '?' as u32
+    }
+}
+
+fn KeySequence(key: u32) -> &str {
+    match key {
+        KEY_UP => "\x1B[A",
+        KEY_DOWN => "\x1B[B",
+        KEY_RIGHT => "\x1B[C",
+        KEY_LEFT => "\x1B[D",
+        KEY_HOME => "\x1B[H",
+        KEY_END => "\x1B[F",
+        KEY_DELETE => "\x1B[3~",
+        KEY_PAGE_UP => "\x1B[5~",
+        KEY_PAGE_DOWN => "\x1B[6~",
+        _ => ""
+    }
+}
+
+pub class TerminalApp: App {
+    terminal: u32 = 0,
+    process: u32 = 0,
+    program: String,
+    columns = 0,
+    rows = 0,
+    cells = Vector<u32>(),
+    alternate = Vector<u32>(),
+    cursor_x = 0,
+    cursor_y = 0,
+    saved_x = 0,
+    saved_y = 0,
+    foreground: u32 = DEFAULT_FOREGROUND,
+    background: u32 = DEFAULT_BACKGROUND,
+    bold = false,
+    inverse = false,
+    cursor_shown = true,
+    state: u32 = VT_NORMAL,
+    parameters: [i32; 8] = undefined,
+    count: usize = 0,
+    private_mode = false,
+    pending_code: u32 = 0,
+    pending_bytes: u32 = 0,
+    ended = false,
+    shell: bool,
+    notice = String(),
+    buffer = Vector<u8>();
+
+    TerminalApp(&mut this, path: &String, command_line: &String): App("Terminal", ICON_TERMINAL) {
+        this.program = PathName(path);
+        this.shell = this.program == "shell";
+        this.raw_keys = true;
+        this.buffer.Resize(TERMINAL_CHUNK);
+        this.terminal = OpenTerminalCall();
+
+        if this.terminal == 0 {
+            this.ended = true;
+            this.notice = "All terminals are in use; close one and try again.".ToString();
+        } else if SpawnTerminalCall(this.terminal, path, command_line, &mut this.process) != FILE_OK {
+            CloseTerminalCall(this.terminal);
+            this.terminal = 0;
+            this.ended = true;
+            this.notice = "Cannot start " + path + ".";
+        }
+
+        let mut shell = MakeMenu("Shell");
+        shell.Add("New Window", "", COMMAND_LAUNCH_TERMINAL);
+        shell.Separator();
+        shell.Add("Interrupt", "Ctrl+C", TERMINAL_COPY);
+        this.menus.PushBack(shell);
+    }
+
+    pub fn Title(&this) -> String {
+        if this.shell { "Terminal".ToString() } else { "Terminal - " + this.program }
+    }
+
+    fn Blank(&this) -> u32 {
+        (' ' as u32) | (DEFAULT_FOREGROUND << 8) | (this.background << 16)
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        let columns = Max((width - 2 * TERMINAL_MARGIN) / FONT_WIDTH, 10);
+        let rows = Max((height - 2 * TERMINAL_MARGIN) / FONT_HEIGHT, 3);
+
+        if columns == this.columns && rows == this.rows {
+            return;
+        }
+
+        let mut cells = Vector<u32>();
+        cells.Resize((columns * rows) as usize);
+        let blank = (' ' as u32) | (DEFAULT_FOREGROUND << 8) | (DEFAULT_BACKGROUND << 16);
+        let shift = Max(this.cursor_y - rows + 1, 0);
+
+        for y in 0..rows {
+            for x in 0..columns {
+                let source_y = y + shift;
+                cells[(y * columns + x) as usize] = if x < this.columns && source_y < this.rows { this.cells[(source_y * this.columns + x) as usize] } else { blank };
+            }
+        }
+
+        this.cells = cells;
+        this.alternate.Clear();
+        (this.columns, this.rows) = (columns, rows);
+        this.cursor_y = Clamp(this.cursor_y - shift, 0, rows - 1);
+        this.cursor_x = Clamp(this.cursor_x, 0, columns - 1);
+
+        if !this.notice.Empty() {
+            let notice = this.notice.Copy();
+            this.notice = String();
+            let data = notice.Data();
+
+            for i in 0..notice.Length() {
+                unsafe { this.Feed(data[i] as u8 as u32); }
+            }
+        }
+    }
+
+    fn Send(&mut this, text: &String) {
+        if this.terminal != 0 && !this.ended {
+            WriteTerminalCall(this.terminal, &text);
+        }
+    }
+
+    fn Cell(&mut this, x: i32, y: i32) -> *mut u32 {
+        let mut cell = this.cells.Data();
+        cell += (y * this.columns + x) as usize;
+        cell
+    }
+
+    fn ClearRange(&mut this, from: i32, to: i32) {
+        let blank = this.Blank();
+        let mut i = Max(from, 0);
+        let end = Min(to, this.columns * this.rows);
+
+        while i < end {
+            this.cells[i as usize] = blank;
+            i += 1;
+        }
+    }
+
+    fn ScrollUp(&mut this, top: i32, count: i32) {
+        let columns = this.columns;
+
+        for y in top..this.rows {
+            for x in 0..columns {
+                let source = y + count;
+                this.cells[(y * columns + x) as usize] = if source < this.rows { this.cells[(source * columns + x) as usize] } else { this.Blank() };
+            }
+        }
+    }
+
+    fn ScrollDown(&mut this, top: i32, count: i32) {
+        let columns = this.columns;
+        let mut y = this.rows - 1;
+
+        while y >= top {
+            for x in 0..columns {
+                let source = y - count;
+                this.cells[(y * columns + x) as usize] = if source >= top { this.cells[(source * columns + x) as usize] } else { this.Blank() };
+            }
+
+            y -= 1;
+        }
+    }
+
+    fn LineFeed(&mut this) {
+        if this.cursor_y + 1 >= this.rows {
+            this.ScrollUp(0, 1);
+        } else {
+            this.cursor_y += 1;
+        }
+    }
+
+    fn Put(&mut this, character: u32) {
+        if this.cursor_x >= this.columns {
+            this.cursor_x = 0;
+            this.LineFeed();
+        }
+
+        let (mut fore, mut back) = (if this.bold && this.foreground < 8 { this.foreground + 8 } else { this.foreground }, this.background);
+
+        if this.inverse {
+            let swapped = if back == DEFAULT_BACKGROUND { 0 } else { back };
+            back = fore;
+            fore = swapped;
+        }
+
+        unsafe { this.Cell(this.cursor_x, this.cursor_y)[0] = (character & 0xFF) | (fore << 8) | (back << 16); }
+        this.cursor_x += 1;
+    }
+
+    fn Parameter(&this, index: usize, fallback: i32) -> i32 {
+        if index < this.count && this.parameters[index] > 0 { this.parameters[index] } else { fallback }
+    }
+
+    fn Graphics(&mut this) {
+        if this.count == 0 {
+            this.count = 1;
+            this.parameters[0] = 0;
+        }
+
+        let mut i: usize = 0;
+
+        while i < this.count {
+            let value = this.parameters[i];
+
+            match value {
+                0 => { (this.foreground, this.background, this.bold, this.inverse) = (DEFAULT_FOREGROUND, DEFAULT_BACKGROUND, false, false); },
+                1 => { this.bold = true; },
+                22 => { this.bold = false; },
+                7 => { this.inverse = true; },
+                27 => { this.inverse = false; },
+                _ if value >= 30 && value <= 37 => { this.foreground = (value - 30) as u32; },
+                39 => { this.foreground = DEFAULT_FOREGROUND; },
+                _ if value >= 40 && value <= 47 => { this.background = (value - 40) as u32; },
+                49 => { this.background = DEFAULT_BACKGROUND; },
+                _ if value >= 90 && value <= 97 => { this.foreground = (value - 90 + 8) as u32; },
+                _ if value >= 100 && value <= 107 => { this.background = (value - 100 + 8) as u32; },
+                _ if (value == 38 || value == 48) && i + 2 < this.count && this.parameters[i + 1] == 5 => {
+                    let color = this.parameters[i + 2];
+
+                    if color < 16 {
+                        if value == 38 { this.foreground = color as u32; } else { this.background = color as u32; }
+                    }
+
+                    i += 2;
+                },
+                _ => {}
+            }
+
+            i += 1;
+        }
+    }
+
+    fn Reply(&mut this, text: &String) {
+        this.Send(text);
+    }
+
+    fn PrivateMode(&mut this, enable: bool) {
+        for i in 0..this.count {
+            let mode = this.parameters[i];
+
+            if mode == 25 {
+                this.cursor_shown = enable;
+            } else if mode == 1049 || mode == 47 || mode == 1047 {
+                if enable && this.alternate.Empty() {
+                    for j in 0..this.cells.Length() {
+                        this.alternate.PushBack(this.cells[j]);
+                    }
+
+                    this.ClearRange(0, this.columns * this.rows);
+                    (this.saved_x, this.saved_y) = (this.cursor_x, this.cursor_y);
+                } else if !enable && !this.alternate.Empty() {
+                    for j in 0..Min(this.cells.Length() as i32, this.alternate.Length() as i32) {
+                        this.cells[j as usize] = this.alternate[j as usize];
+                    }
+
+                    this.alternate.Clear();
+                    (this.cursor_x, this.cursor_y) = (this.saved_x, this.saved_y);
+                }
+            }
+        }
+    }
+
+    fn Control(&mut this, ending: u32) {
+        let columns = this.columns;
+        let rows = this.rows;
+
+        if this.private_mode {
+            if ending == 'h' as u32 || ending == 'l' as u32 {
+                this.PrivateMode(ending == 'h' as u32);
+            } else if ending == 'p' as u32 && this.count >= 1 {
+                this.Reply("\x1B[?" + String::FromInteger(this.parameters[0] as u32) + ";0$y");
+            }
+
+            return;
+        }
+
+        match ending as u8 {
+            b'A' => { this.cursor_y = Max(this.cursor_y - this.Parameter(0, 1), 0); },
+            b'B' => { this.cursor_y = Min(this.cursor_y + this.Parameter(0, 1), rows - 1); },
+            b'C' => { this.cursor_x = Min(this.cursor_x + this.Parameter(0, 1), columns - 1); },
+            b'D' => { this.cursor_x = Max(Min(this.cursor_x, columns - 1) - this.Parameter(0, 1), 0); },
+            b'E' => { this.cursor_y = Min(this.cursor_y + this.Parameter(0, 1), rows - 1); this.cursor_x = 0; },
+            b'F' => { this.cursor_y = Max(this.cursor_y - this.Parameter(0, 1), 0); this.cursor_x = 0; },
+            b'G' => { this.cursor_x = Clamp(this.Parameter(0, 1) - 1, 0, columns - 1); },
+            b'd' => { this.cursor_y = Clamp(this.Parameter(0, 1) - 1, 0, rows - 1); },
+            b'H' => {
+                this.cursor_y = Clamp(this.Parameter(0, 1) - 1, 0, rows - 1);
+                this.cursor_x = Clamp(this.Parameter(1, 1) - 1, 0, columns - 1);
+            },
+            b'f' => {
+                this.cursor_y = Clamp(this.Parameter(0, 1) - 1, 0, rows - 1);
+                this.cursor_x = Clamp(this.Parameter(1, 1) - 1, 0, columns - 1);
+            },
+            b'J' => {
+                let mode = if this.count > 0 { this.parameters[0] } else { 0 };
+                let here = this.cursor_y * columns + Min(this.cursor_x, columns);
+
+                if mode == 0 { this.ClearRange(here, columns * rows); }
+                else if mode == 1 { this.ClearRange(0, here + 1); }
+                else { this.ClearRange(0, columns * rows); }
+            },
+            b'K' => {
+                let mode = if this.count > 0 { this.parameters[0] } else { 0 };
+                let start = this.cursor_y * columns;
+                let here = start + Min(this.cursor_x, columns);
+
+                if mode == 0 { this.ClearRange(here, start + columns); }
+                else if mode == 1 { this.ClearRange(start, here + 1); }
+                else { this.ClearRange(start, start + columns); }
+            },
+            b'X' => {
+                let here = this.cursor_y * columns + Min(this.cursor_x, columns);
+                this.ClearRange(here, Min(here + this.Parameter(0, 1), this.cursor_y * columns + columns));
+            },
+            b'P' => {
+                let count = this.Parameter(0, 1);
+                let y = this.cursor_y;
+
+                for x in this.cursor_x..columns {
+                    let source = x + count;
+                    this.cells[(y * columns + x) as usize] = if source < columns { this.cells[(y * columns + source) as usize] } else { this.Blank() };
+                }
+            },
+            b'@' => {
+                let count = this.Parameter(0, 1);
+                let y = this.cursor_y;
+                let mut x = columns - 1;
+
+                while x >= this.cursor_x {
+                    let source = x - count;
+                    this.cells[(y * columns + x) as usize] = if source >= this.cursor_x { this.cells[(y * columns + source) as usize] } else { this.Blank() };
+                    x -= 1;
+                }
+            },
+            b'L' => { this.ScrollDown(this.cursor_y, this.Parameter(0, 1)); },
+            b'M' => { this.ScrollUp(this.cursor_y, this.Parameter(0, 1)); },
+            b'S' => { this.ScrollUp(0, this.Parameter(0, 1)); },
+            b'T' => { this.ScrollDown(0, this.Parameter(0, 1)); },
+            b'm' => { this.Graphics(); },
+            b's' => { (this.saved_x, this.saved_y) = (this.cursor_x, this.cursor_y); },
+            b'u' => { (this.cursor_x, this.cursor_y) = (this.saved_x, this.saved_y); },
+            b'n' => {
+                if this.Parameter(0, 0) == 6 {
+                    this.Reply("\x1B[" + String::FromInteger((this.cursor_y + 1) as u32) + ";" + String::FromInteger((Min(this.cursor_x, columns - 1) + 1) as u32) + "R");
+                }
+            },
+            b't' => {
+                let query = this.Parameter(0, 0);
+
+                if query == 18 {
+                    this.Reply("\x1B[8;" + String::FromInteger(rows as u32) + ";" + String::FromInteger(columns as u32) + "t");
+                } else if query == 14 {
+                    this.Reply("\x1B[4;" + String::FromInteger((rows * FONT_HEIGHT) as u32) + ";" + String::FromInteger((columns * FONT_WIDTH) as u32) + "t");
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn Feed(&mut this, value: u32) {
+        if this.state == VT_ESCAPE {
+            this.state = VT_NORMAL;
+
+            if value == '[' as u32 {
+                this.state = VT_CSI;
+                this.count = 0;
+                this.private_mode = false;
+                this.parameters[0] = 0;
+            } else if value == '7' as u32 {
+                (this.saved_x, this.saved_y) = (this.cursor_x, this.cursor_y);
+            } else if value == '8' as u32 {
+                (this.cursor_x, this.cursor_y) = (this.saved_x, this.saved_y);
+            } else if value == 'M' as u32 {
+                if this.cursor_y == 0 { this.ScrollDown(0, 1); } else { this.cursor_y -= 1; }
+            } else if value == 'c' as u32 {
+                (this.foreground, this.background, this.bold, this.inverse) = (DEFAULT_FOREGROUND, DEFAULT_BACKGROUND, false, false);
+                this.ClearRange(0, this.columns * this.rows);
+                (this.cursor_x, this.cursor_y) = (0, 0);
+            }
+
+            return;
+        }
+
+        if this.state == VT_CSI {
+            if value >= '0' as u32 && value <= '9' as u32 {
+                if this.count == 0 {
+                    this.count = 1;
+                    this.parameters[0] = 0;
+                }
+
+                let index = this.count - 1;
+                this.parameters[index] = Min(this.parameters[index] * 10 + (value - '0' as u32) as i32, 9999);
+            } else if value == ';' as u32 {
+                if this.count == 0 {
+                    this.count = 1;
+                    this.parameters[0] = 0;
+                }
+
+                if this.count < VT_PARAMETERS {
+                    this.parameters[this.count] = 0;
+                    this.count += 1;
+                }
+            } else if value == '?' as u32 {
+                this.private_mode = true;
+            } else if value >= 0x40 && value <= 0x7E {
+                this.state = VT_NORMAL;
+                this.Control(value);
+            } else if value < 0x20 || value >= 0x7F {
+                this.state = VT_NORMAL;
+            }
+
+            return;
+        }
+
+        if this.pending_bytes > 0 {
+            if (value & 0xC0) == 0x80 {
+                this.pending_code = (this.pending_code << 6) | (value & 0x3F);
+                this.pending_bytes -= 1;
+
+                if this.pending_bytes == 0 {
+                    this.Put(AsciiFor(this.pending_code));
+                }
+
+                return;
+            }
+
+            this.pending_bytes = 0;
+            this.Put('?' as u32);
+        }
+
+        if value == 0x1B {
+            this.state = VT_ESCAPE;
+        } else if value == '\r' as u32 {
+            this.cursor_x = 0;
+        } else if value == '\n' as u32 {
+            this.cursor_x = 0;
+            this.LineFeed();
+        } else if value == 0x08 {
+            this.cursor_x = Max(Min(this.cursor_x, this.columns - 1) - 1, 0);
+        } else if value == '\t' as u32 {
+            this.cursor_x = Min((this.cursor_x / 8 + 1) * 8, this.columns - 1);
+        } else if value >= 0xC0 && value < 0xE0 {
+            (this.pending_code, this.pending_bytes) = (value & 0x1F, 1);
+        } else if value >= 0xE0 && value < 0xF0 {
+            (this.pending_code, this.pending_bytes) = (value & 0x0F, 2);
+        } else if value >= 0xF0 && value < 0xF8 {
+            (this.pending_code, this.pending_bytes) = (value & 0x07, 3);
+        } else if value >= 32 && value < 127 {
+            this.Put(value);
+        }
+    }
+
+    pub override fn Tick(&mut this, now: u32) {
+        if this.terminal == 0 || this.ended {
+            return;
+        }
+
+        for chunks in 0..TERMINAL_CHUNKS_PER_TICK {
+            let count = ReadTerminalCall(this.terminal, this.buffer.Data(), TERMINAL_CHUNK as u32);
+
+            if count == TERMINAL_ENDED {
+                this.ended = true;
+
+                if this.shell {
+                    this.Close();
+                } else {
+                    for byte in "\r\n[Process completed]".AsBytes() { this.Feed(byte as u32); }
+                    this.Invalidate();
+                }
+
+                return;
+            }
+
+            if count == 0 {
+                break;
+            }
+
+            for i in 0..count {
+                this.Feed(this.buffer[i as usize] as u32);
+            }
+
+            this.Invalidate();
+        }
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        let sequence = KeySequence(key);
+
+        if !sequence.Empty() {
+            this.Send(sequence.ToString());
+        } else if key == KEY_ESCAPE {
+            this.Send("\x1B".ToString());
+        } else if key < 0x100 {
+            this.Send(CharacterString(key));
+        }
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if command == TERMINAL_COPY {
+            this.Send("\x03".ToString());
+        } else if command == COMMAND_LAUNCH_TERMINAL {
+            this.GetDesktop().Dispatch(command, None);
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        surface.Fill(0, 0, surface.width, surface.height, TERMINAL);
+
+        for y in 0..this.rows {
+            let top = TERMINAL_MARGIN + y * FONT_HEIGHT;
+
+            for x in 0..this.columns {
+                let cell = this.cells[(y * this.columns + x) as usize];
+                let left = TERMINAL_MARGIN + x * FONT_WIDTH;
+                let back = (cell >> 16) & 0xFF;
+
+                if back != DEFAULT_BACKGROUND {
+                    surface.Fill(left, top, FONT_WIDTH, FONT_HEIGHT, terminal_palette[(back & 15) as usize] as u32);
+                }
+
+                let character = cell & 0xFF;
+
+                if character != ' ' as u32 {
+                    surface.Glyph(left, top, character, terminal_palette[((cell >> 8) & 15) as usize] as u32);
+                }
+            }
+        }
+
+        if this.cursor_shown && !this.ended {
+            let left = TERMINAL_MARGIN + Min(this.cursor_x, this.columns - 1) * FONT_WIDTH;
+            let top = TERMINAL_MARGIN + this.cursor_y * FONT_HEIGHT;
+
+            if this.active {
+                surface.Tint(left, top, FONT_WIDTH, FONT_HEIGHT, TERMINAL_TEXT, 20);
+            } else {
+                unsafe { surface.Frame(left, top, FONT_WIDTH, FONT_HEIGHT, TEXT_DIM); }
+            }
+        }
+    }
+
+    pub override fn Closing(&mut this) -> bool {
+        if this.terminal != 0 {
+            CloseTerminalCall(this.terminal);
+            this.terminal = 0;
+        }
+
+        true
+    }
+}

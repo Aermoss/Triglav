@@ -1,0 +1,1295 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use Common::Draw::*;
+use Common::Font::{FONT_HEIGHT, FONT_WIDTH};
+use Common::Input::*;
+use Common::UIFont::FACE_REGULAR;
+
+pub static mut WINDOW_FACE: u32 = 0xEF7D;
+pub static mut WINDOW_EDGE: u32 = 0xA534;
+pub static mut TITLE_TEXT: u32 = 0x39E7;
+pub static mut TITLE_IDLE_TEXT: u32 = 0xAD55;
+pub static mut TEXT: u32 = 0x18E3;
+pub static mut TEXT_DIM: u32 = 0x7BCF;
+pub const WHITE: u32 = 0xFFFF;
+pub const BLACK: u32 = 0x0000;
+pub static mut ACCENT: u32 = 0x0B3A;
+static mut ACCENT_SOFT: u32 = 0xD71E;
+static mut FIELD_EDGE: u32 = 0xB5B6;
+const FOCUS_RING: u32 = 0x8DDE;
+static mut BUTTON_EDGE: u32 = 0xBDD7;
+static mut BUTTON_DOWN: u32 = 0xDEFB;
+pub static mut SIDEBAR: u32 = 0xE71C;
+pub static mut SEPARATOR: u32 = 0xD6BA;
+static mut STRIPE: u32 = 0xF7BE;
+pub const RED: u32 = 0xFAEA;
+pub const RED_EDGE: u32 = 0xE227;
+pub const YELLOW: u32 = 0xFDE5;
+pub const YELLOW_EDGE: u32 = 0xDD04;
+pub const GREEN: u32 = 0x2E48;
+pub const GREEN_EDGE: u32 = 0x1D45;
+pub const IDLE_LIGHT: u32 = 0xCE79;
+pub const IDLE_EDGE: u32 = 0xB5B6;
+pub static mut MENU_FACE: u32 = 0xF7BE;
+pub static mut MENU_EDGE: u32 = 0xC638;
+static mut THUMB: u32 = 0xB5B6;
+pub const FOLDER: u32 = 0x5D9E;
+pub const FOLDER_DARK: u32 = 0x3C7B;
+pub const FOLDER_TAB: u32 = 0x7E1E;
+pub const PAGE: u32 = 0xFFFF;
+pub const PAGE_EDGE: u32 = 0x9CD3;
+pub const PAGE_LINE: u32 = 0xCE59;
+const MARK: u32 = 0x6B6D;
+pub const METER: u32 = 0x362B;
+static mut METER_BACK: u32 = 0xDEFB;
+static mut CONTENT: u32 = 0xFFFF;
+pub static mut BUTTON_FACE: u32 = 0xFFFF;
+pub static mut TITLE_FACE: u32 = 0xE73C;
+pub static mut TITLE_IDLE_FACE: u32 = 0xF7BE;
+pub static mut TITLE_LINE: u32 = 0xCE59;
+pub static mut TITLE_IDLE_LINE: u32 = 0xDEFB;
+pub static mut FRAME_EDGE: u32 = 0x8C71;
+pub static mut DARK_THEME: bool = false;
+pub static mut ACCENT_INDEX: u32 = 0;
+pub static accent_colors: [u32; 6] = [0x0A64D2, 0x8E44C8, 0xE0407A, 0xE8742A, 0x2E9E4E, 0x6E6E74];
+pub const TERMINAL: u32 = 0x18E3;
+pub const TERMINAL_TEXT: u32 = 0xE73C;
+pub const TERMINAL_GREEN: u32 = 0x5F8F;
+const ICON_NONE: u32 = 0;
+pub const ICON_FOLDER: u32 = 1;
+pub const ICON_FILE: u32 = 2;
+pub const ICON_PROGRAM: u32 = 3;
+pub const ICON_TEXT: u32 = 4;
+pub const ICON_DISK: u32 = 5;
+const ROW_HEIGHT: i32 = 20;
+const HEADER_HEIGHT: i32 = 20;
+pub const SCROLL_WIDTH: i32 = 10;
+const LINE_HEIGHT: i32 = 16;
+pub const KEY_ENTER: u32 = 0x0D;
+pub const KEY_NEWLINE: u32 = 0x0A;
+pub const KEY_BACKSPACE: u32 = 0x7F;
+pub const KEY_ERASE: u32 = 0x08;
+pub const KEY_TAB: u32 = 0x09;
+const TAB_SPACES: i32 = 4;
+
+fn IsPrintable(key: u32) -> bool {
+    key >= 32 && key < 127
+}
+
+pub fn CharacterString(key: u32) -> String {
+    (key as u8 as char).ToString()
+}
+
+fn PreviousColumn(text: &String, column: i32) -> i32 {
+    text.FloorBoundary((column - 1) as usize) as i32
+}
+
+fn NextColumn(text: &String, column: i32) -> i32 {
+    text.CeilBoundary((column + 1) as usize) as i32
+}
+
+pub fn DrawSmallIcon(surface: &mut Surface, kind: u32, x: i32, y: i32) {
+    match kind {
+        ICON_FOLDER => {
+            surface.RoundedFill(x, y + 2, 7, 4, 1, FOLDER_DARK);
+            surface.RoundedFill(x, y + 4, 16, 11, 2, FOLDER);
+            surface.Fill(x + 1, y + 6, 14, 1, FOLDER_TAB);
+        },
+        ICON_PROGRAM => {
+            surface.RoundedFill(x + 1, y + 1, 14, 14, 3, Hex(0x3A3A3C));
+            surface.Line(x + 4, y + 5, x + 6, y + 7, TERMINAL_GREEN);
+            surface.Line(x + 6, y + 7, x + 4, y + 9, TERMINAL_GREEN);
+            surface.Fill(x + 7, y + 10, 4, 1, TERMINAL_TEXT);
+        },
+        ICON_DISK => {
+            surface.RoundedFill(x, y + 3, 16, 10, 2, Hex(0x8E8E93));
+            surface.Fill(x + 2, y + 9, 12, 1, Hex(0xC7C7CC));
+            surface.Fill(x + 12, y + 6, 2, 2, GREEN);
+        },
+        _ => {
+            surface.Fill(x + 3, y + 1, 9, 14, PAGE_EDGE);
+            surface.Fill(x + 4, y + 2, 7, 12, PAGE);
+            surface.Fill(x + 9, y + 1, 3, 3, PAGE_EDGE);
+            surface.Fill(x + 9, y + 2, 2, 2, PAGE_LINE);
+
+            if kind == ICON_TEXT {
+                surface.Fill(x + 5, y + 6, 5, 1, PAGE_LINE);
+                surface.Fill(x + 5, y + 8, 5, 1, PAGE_LINE);
+                surface.Fill(x + 5, y + 10, 4, 1, PAGE_LINE);
+            }
+        }
+    }
+}
+
+fn DrawScrollBar(surface: &mut Surface, x: i32, y: i32, height: i32, first: i32, visible: i32, total: i32) {
+    if total <= visible || height <= 8 {
+        return;
+    }
+
+    let thumb = Max(height * visible / total, 16);
+    let travel = height - thumb;
+    let offset = travel * first / Max(total - visible, 1);
+    unsafe { surface.RoundedFill(x + 2, y + offset + 1, SCROLL_WIDTH - 4, thumb - 2, 3, THUMB); }
+}
+
+fn ScrollFromThumb(position: i32, height: i32, visible: i32, total: i32) -> i32 {
+    let thumb = Max(height * visible / Max(total, 1), 16);
+    let travel = Max(height - thumb, 1);
+    Clamp(position * (total - visible) / travel, 0, Max(total - visible, 0))
+}
+
+pub fn ApplyTheme(dark: bool, accent: u32) {
+    unsafe {
+        DARK_THEME = dark;
+        ACCENT_INDEX = accent % 6;
+        ACCENT = Hex(accent_colors[ACCENT_INDEX as usize]);
+    }
+
+    if dark {
+        unsafe {
+            WINDOW_FACE = Hex(0x2C2C30);
+            WINDOW_EDGE = Hex(0x1C1C1E);
+            TITLE_TEXT = Hex(0xE8E8EA);
+            TITLE_IDLE_TEXT = Hex(0x8A8A90);
+            TEXT = Hex(0xE6E6E8);
+            TEXT_DIM = Hex(0x9A9AA0);
+            FIELD_EDGE = Hex(0x55555C);
+            BUTTON_EDGE = Hex(0x55555C);
+            BUTTON_DOWN = Hex(0x5A5A60);
+            SIDEBAR = Hex(0x252528);
+            SEPARATOR = Hex(0x3C3C42);
+            STRIPE = Hex(0x26262A);
+            MENU_FACE = Hex(0x2E2E32);
+            MENU_EDGE = Hex(0x48484E);
+            THUMB = Hex(0x5A5A60);
+            METER_BACK = Hex(0x3A3A40);
+            CONTENT = Hex(0x1E1E21);
+            BUTTON_FACE = Hex(0x48484E);
+            TITLE_FACE = Hex(0x3A3A3E);
+            TITLE_IDLE_FACE = Hex(0x303034);
+            TITLE_LINE = Hex(0x18181A);
+            TITLE_IDLE_LINE = Hex(0x222225);
+            FRAME_EDGE = Hex(0x0E0E10);
+            ACCENT_SOFT = Mix(ACCENT, CONTENT, 22);
+        }
+    } else {
+        unsafe {
+            WINDOW_FACE = 0xEF7D;
+            WINDOW_EDGE = 0xA534;
+            TITLE_TEXT = 0x39E7;
+            TITLE_IDLE_TEXT = 0xAD55;
+            TEXT = 0x18E3;
+            TEXT_DIM = 0x7BCF;
+            FIELD_EDGE = 0xB5B6;
+            BUTTON_EDGE = 0xBDD7;
+            BUTTON_DOWN = 0xDEFB;
+            SIDEBAR = 0xE71C;
+            SEPARATOR = 0xD6BA;
+            STRIPE = 0xF7BE;
+            MENU_FACE = 0xF7BE;
+            MENU_EDGE = 0xC638;
+            THUMB = 0xB5B6;
+            METER_BACK = 0xDEFB;
+            CONTENT = 0xFFFF;
+            BUTTON_FACE = 0xFFFF;
+            TITLE_FACE = 0xE73C;
+            TITLE_IDLE_FACE = 0xF7BE;
+            TITLE_LINE = 0xCE59;
+            TITLE_IDLE_LINE = 0xDEFB;
+            FRAME_EDGE = 0x8C71;
+            ACCENT_SOFT = Mix(ACCENT, WHITE, 24);
+        }
+    }
+}
+
+pub class Listener {
+    pub virtual fn Command(&mut this, command: u32) {}
+
+    virtual ~Listener(&mut this) {}
+}
+
+pub class Widget {
+    pub bounds = Rect(),
+    pub listener: Option<&mut Listener> = None,
+    pub command: u32 = 0,
+    pub focusable = false,
+    pub focused = false,
+    pub visible = true,
+    pub enabled = true;
+
+    pub fn Place(&mut this, x: i32, y: i32, width: i32, height: i32) {
+        this.bounds = MakeRect(x, y, width, height);
+    }
+
+    pub fn Fire(&mut this, command: u32) {
+        if let (Some(listener), true) = (this.listener, command != 0) { listener.Command(command); }
+    }
+
+    pub virtual fn Paint(&mut this, surface: &mut Surface) {}
+
+    pub virtual fn MouseDown(&mut this, x: i32, y: i32, clicks: u32) {}
+
+    pub virtual fn MouseDrag(&mut this, x: i32, y: i32) {}
+
+    pub virtual fn MouseUp(&mut this, x: i32, y: i32) {}
+
+    pub virtual fn Wheel(&mut this, amount: i32) {}
+
+    pub virtual fn Key(&mut this, key: u32) -> bool {
+        false
+    }
+
+    virtual ~Widget(&mut this) {}
+}
+
+class Label: Widget {
+    pub text: String,
+    pub color: u32 = unsafe { TEXT },
+    pub bold = false,
+    pub centered = false;
+
+    Label(&mut this, text: &str): Widget() {
+        this.text = text.ToString();
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let width = if this.bold { BoldTextWidth(&this.text) } else { TextWidth(&this.text) };
+        let x = if this.centered { this.bounds.x + (this.bounds.width - width) / 2 } else { this.bounds.x };
+        let y = this.bounds.y + (this.bounds.height - FONT_HEIGHT) / 2;
+
+        if this.bold {
+            surface.BoldText(x, y, &this.text, this.color);
+        } else {
+            surface.Text(x, y, &this.text, this.color);
+        }
+    }
+}
+
+pub class Button: Widget {
+    pub text: String,
+    pub default = false,
+    pressed = false,
+    inside = false;
+
+    Button(&mut this, text: &str, command: u32): Widget() {
+        this.text = text.ToString();
+        this.command = command;
+        this.focusable = true;
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let b = this.bounds;
+        let down = this.pressed && this.inside;
+        let face = if this.default { if down { unsafe { Mix(ACCENT, BLACK, 6) } } else { unsafe { ACCENT } } } else if down { unsafe { BUTTON_DOWN } } else { unsafe { BUTTON_FACE } };
+        let edge = if this.default { Hex(0x0850B0) } else { unsafe { BUTTON_EDGE } };
+
+        if this.focused && !this.default {
+            surface.RoundedFill(b.x - 2, b.y - 2, b.width + 4, b.height + 4, 7, FOCUS_RING);
+        }
+
+        surface.RoundedBox(b.x, b.y, b.width, b.height, 6, face, edge);
+        let width = TextWidth(&this.text);
+        let color = if !this.enabled { unsafe { TEXT_DIM } } else if this.default { WHITE } else { unsafe { TEXT } };
+        surface.Text(b.x + (b.width - width) / 2, b.y + (b.height - FONT_HEIGHT) / 2, &this.text, color);
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32) {
+        if this.enabled {
+            this.pressed = true;
+            this.inside = true;
+        }
+    }
+
+    pub override fn MouseDrag(&mut this, x: i32, y: i32) {
+        this.inside = this.bounds.Contains(x, y);
+    }
+
+    pub override fn MouseUp(&mut this, x: i32, y: i32) {
+        let fire = this.pressed && this.bounds.Contains(x, y);
+        this.pressed = false;
+
+        if fire {
+            this.Fire(this.command);
+        }
+    }
+
+    pub override fn Key(&mut this, key: u32) -> bool {
+        if key == KEY_ENTER || key == ' ' as u32 {
+            this.Fire(this.command);
+            return true;
+        }
+
+        false
+    }
+}
+
+pub class TextField: Widget {
+    pub text = String(),
+    pub placeholder = String(),
+    pub caret = 0,
+    scroll = 0;
+
+    TextField(&mut this, command: u32): Widget() {
+        this.command = command;
+        this.focusable = true;
+    }
+
+    pub fn SetText(&mut this, text: &String) {
+        this.text = text.Copy();
+        this.caret = this.text.Length() as i32;
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let b = this.bounds;
+
+        if this.focused {
+            surface.RoundedFill(b.x - 2, b.y - 2, b.width + 4, b.height + 4, 6, FOCUS_RING);
+        }
+
+        unsafe { surface.RoundedBox(b.x, b.y, b.width, b.height, 5, CONTENT, FIELD_EDGE); }
+        let saved = surface.clip;
+        surface.SetClip(MakeRect(b.x + 4, b.y, b.width - 8, b.height).Intersect(&saved));
+        let caret_x = TextCountWidth(&this.text, this.caret);
+        let room = b.width - 14;
+
+        if caret_x - this.scroll > room {
+            this.scroll = caret_x - room;
+        } else if caret_x < this.scroll {
+            this.scroll = caret_x;
+        }
+
+        let x = b.x + 6 - this.scroll;
+        let y = b.y + (b.height - FONT_HEIGHT) / 2;
+
+        if this.text.Empty() && !this.placeholder.Empty() {
+            unsafe { surface.Text(x, y, &this.placeholder, TEXT_DIM); }
+        } else {
+            unsafe { surface.Text(x, y, &this.text, TEXT); }
+        }
+
+        if this.focused {
+            unsafe { surface.Fill(x + caret_x, y, 1, FONT_HEIGHT, ACCENT); }
+        }
+
+        surface.clip = saved;
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32) {
+        let target = x - (this.bounds.x + 6 - this.scroll);
+        let mut position = 0;
+        let mut width = 0;
+        let length = this.text.Length() as i32;
+
+        while position < length {
+            let advance = unsafe { FaceAdvance(FACE_REGULAR, this.text.Data()[position as usize] as u8 as u32) };
+
+            if width + advance / 2 > target {
+                break;
+            }
+
+            width += advance;
+            position += 1;
+        }
+
+        this.caret = this.text.FloorBoundary(position as usize) as i32;
+    }
+
+    pub override fn Key(&mut this, key: u32) -> bool {
+        let length = this.text.Length() as i32;
+
+        if IsPrintable(key) {
+            this.text = this.text.SubString(0, this.caret as usize) + CharacterString(key) + this.text.SubString(this.caret as usize);
+            this.caret += 1;
+        } else if (key == KEY_BACKSPACE || key == KEY_ERASE) && this.caret > 0 {
+            let start = PreviousColumn(&this.text, this.caret);
+            this.text = this.text.SubString(0, start as usize) + this.text.SubString(this.caret as usize);
+            this.caret = start;
+        } else if key == KEY_DELETE && this.caret < length {
+            this.text = this.text.SubString(0, this.caret as usize) + this.text.SubString(NextColumn(&this.text, this.caret) as usize);
+        } else if key == KEY_LEFT {
+            this.caret = PreviousColumn(&this.text, Max(this.caret, 1));
+        } else if key == KEY_RIGHT {
+            this.caret = NextColumn(&this.text, this.caret);
+        } else if key == KEY_HOME {
+            this.caret = 0;
+        } else if key == KEY_END {
+            this.caret = length;
+        } else if key == KEY_ENTER || key == KEY_NEWLINE {
+            this.Fire(this.command);
+        } else {
+            return false;
+        }
+
+        true
+    }
+}
+
+class ListColumn {
+    pub title = String(),
+    pub width = 0,
+    pub right = false
+}
+
+class ListRow {
+    pub icon: u32 = ICON_NONE,
+    pub cells = Vector<String>(),
+    pub value: u32 = 0
+}
+
+pub class ListView: Widget {
+    pub columns = Vector<ListColumn>(),
+    pub rows = Vector<ListRow>(),
+    pub selected = -1,
+    pub top = 0,
+    pub header = true,
+    pub sidebar = false,
+    pub open_command: u32 = 0,
+    dragging = false;
+
+    ListView(&mut this, command: u32, open_command: u32): Widget() {
+        this.command = command;
+        this.open_command = open_command;
+        this.focusable = true;
+    }
+
+    pub fn AddColumn(&mut this, title: &str, width: i32, right: bool) {
+        let mut column = ListColumn();
+        column.title = title.ToString();
+        column.width = width;
+        column.right = right;
+        this.columns.PushBack(column);
+    }
+
+    pub fn Clear(&mut this) {
+        this.rows.Clear();
+        this.selected = -1;
+        this.top = 0;
+    }
+
+    pub fn AddRow(&mut this, icon: u32, first: &String, value: u32) -> usize {
+        let mut row = ListRow();
+        row.icon = icon;
+        row.value = value;
+        row.cells.PushBack(first.Copy());
+        this.rows.PushBack(row);
+        this.rows.Length() - 1
+    }
+
+    pub fn AddCell(&mut this, row: usize, text: &String) {
+        this.rows[row].cells.PushBack(text.Copy());
+    }
+
+    fn HeaderHeight(&this) -> i32 {
+        if this.header { HEADER_HEIGHT } else { 0 }
+    }
+
+    pub fn VisibleRows(&this) -> i32 {
+        Max((this.bounds.height - this.HeaderHeight()) / ROW_HEIGHT, 1)
+    }
+
+    fn Limit(&mut this) {
+        let count = this.rows.Length() as i32;
+        this.top = Clamp(this.top, 0, Max(count - this.VisibleRows(), 0));
+    }
+
+    pub fn Select(&mut this, index: i32) {
+        let count = this.rows.Length() as i32;
+
+        if count == 0 {
+            this.selected = -1;
+            return;
+        }
+
+        this.selected = Clamp(index, 0, count - 1);
+
+        if this.selected < this.top {
+            this.top = this.selected;
+        } else if this.selected >= this.top + this.VisibleRows() {
+            this.top = this.selected - this.VisibleRows() + 1;
+        }
+
+        this.Limit();
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let b = this.bounds;
+        let saved = surface.clip;
+        surface.SetClip(b.Intersect(&saved));
+        surface.FillRect(&b, if this.sidebar { unsafe { SIDEBAR } } else { unsafe { CONTENT } });
+        let header = this.HeaderHeight();
+        let count = this.rows.Length() as i32;
+        let scrollable = count > this.VisibleRows();
+        let content_width = b.width - if scrollable { SCROLL_WIDTH } else { 0 };
+
+        if this.header {
+            surface.Fill(b.x, b.y, b.width, header, Hex(0xF6F6F6));
+            unsafe { surface.Fill(b.x, b.y + header - 1, b.width, 1, SEPARATOR); }
+            let mut x = b.x + 8;
+
+            for i in 0..this.columns.Length() {
+                let column = &this.columns[i];
+                let width = TextWidth(&column.title);
+                let left = if column.right { x + column.width - 12 - width } else { x };
+                unsafe { surface.Text(left, b.y + 2, &column.title, TEXT_DIM); }
+                x += column.width;
+
+                if i + 1 < this.columns.Length() {
+                    unsafe { surface.Fill(x - 6, b.y + 4, 1, header - 8, SEPARATOR); }
+                }
+            }
+        }
+
+        let mut index = this.top;
+        let mut y = b.y + header;
+
+        while index < count && y < b.Bottom() {
+            let row = &this.rows[index as usize];
+            let selected = index == this.selected;
+
+            if selected {
+                let color = if this.focused || this.sidebar { if this.sidebar && !this.focused { Hex(0xD0D2D8) } else { unsafe { ACCENT } } } else { Hex(0xDCDCDC) };
+
+                if this.sidebar {
+                    surface.RoundedFill(b.x + 4, y + 1, content_width - 8, ROW_HEIGHT - 2, 5, color);
+                } else {
+                    surface.Fill(b.x, y, content_width, ROW_HEIGHT, color);
+                }
+            } else if !this.sidebar && (index & 1) == 1 {
+                unsafe { surface.Fill(b.x, y, content_width, ROW_HEIGHT, STRIPE); }
+            }
+
+            let light = selected && (this.focused || !this.sidebar) && (this.focused || this.sidebar);
+            let color = if light { WHITE } else { unsafe { TEXT } };
+            let mut x = b.x + 8;
+
+            if row.icon != ICON_NONE {
+                DrawSmallIcon(surface, row.icon, x, y + 2);
+                x += 22;
+            }
+
+            let mut column_x = b.x + 8;
+
+            for i in 0..row.cells.Length() {
+                let width = if i < this.columns.Length() { this.columns[i].width } else { content_width };
+                let start = if i == 0 { x } else { column_x };
+                let end = column_x + width - 10;
+                let cell = &row.cells[i];
+                let right = i < this.columns.Length() && this.columns[i].right;
+                let inner = surface.clip;
+                surface.SetClip(MakeRect(start, y, Max(end - start, 0), ROW_HEIGHT).Intersect(&inner));
+                let text_width = TextWidth(&cell);
+                let left = if right { end - text_width } else { start };
+                surface.Text(left, y + 2, &cell, if i == 0 || light { color } else { unsafe { TEXT_DIM } });
+                surface.clip = inner;
+                column_x += width;
+            }
+
+            index += 1;
+            y += ROW_HEIGHT;
+        }
+
+        if scrollable {
+            DrawScrollBar(surface, b.Right() - SCROLL_WIDTH, b.y + header, b.height - header, this.top, this.VisibleRows(), count);
+        }
+
+        surface.clip = saved;
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32) {
+        let count = this.rows.Length() as i32;
+        let header = this.HeaderHeight();
+
+        if count > this.VisibleRows() && x >= this.bounds.Right() - SCROLL_WIDTH {
+            this.dragging = true;
+            this.MouseDrag(x, y);
+            return;
+        }
+
+        if y < this.bounds.y + header {
+            return;
+        }
+
+        let index = this.top + (y - this.bounds.y - header) / ROW_HEIGHT;
+
+        if index < count {
+            this.selected = index;
+            this.Fire(this.command);
+
+            if clicks >= 2 {
+                this.Fire(this.open_command);
+            }
+        } else {
+            this.selected = -1;
+            this.Fire(this.command);
+        }
+    }
+
+    pub override fn MouseDrag(&mut this, x: i32, y: i32) {
+        if this.dragging {
+            let header = this.HeaderHeight();
+            this.top = ScrollFromThumb(y - this.bounds.y - header, this.bounds.height - header, this.VisibleRows(), this.rows.Length() as i32);
+        }
+    }
+
+    pub override fn MouseUp(&mut this, x: i32, y: i32) {
+        this.dragging = false;
+    }
+
+    pub override fn Wheel(&mut this, amount: i32) {
+        this.top -= amount * 3;
+        this.Limit();
+    }
+
+    pub override fn Key(&mut this, key: u32) -> bool {
+        let page = this.VisibleRows();
+
+        match key {
+            KEY_UP => { this.Select(if this.selected < 0 { 0 } else { this.selected - 1 }); },
+            KEY_DOWN => { this.Select(this.selected + 1); },
+            KEY_HOME => { this.Select(0); },
+            KEY_END => { this.Select(this.rows.Length() as i32 - 1); },
+            KEY_PAGE_UP => { this.Select(this.selected - page); },
+            KEY_PAGE_DOWN => { this.Select(this.selected + page); },
+            _ if (key == KEY_ENTER || key == KEY_NEWLINE) && this.selected >= 0 => {
+                this.Fire(this.open_command);
+                return true;
+            },
+            _ => { return false; }
+        }
+
+        this.Fire(this.command);
+        true
+    }
+}
+
+fn CodeWordColor(word: &String) -> u32 {
+    let keyword = word == "fn" || word == "let" || word == "mut" || word == "if" || word == "else" || word == "while" || word == "for" ||
+        word == "in" || word == "return" || word == "match" || word == "class" || word == "pub" || word == "const" || word == "static" ||
+        word == "enum" || word == "loop" || word == "break" || word == "continue" || word == "as" || word == "new" || word == "delete" ||
+        word == "this" || word == "true" || word == "false" || word == "null" || word == "override" || word == "virtual" || word == "extern" ||
+        word == "volatile" || word == "asm" || word == "type";
+    let kind = word == "u8" || word == "u16" || word == "u32" || word == "i8" || word == "i16" || word == "i32" || word == "usize" ||
+        word == "isize" || word == "bool" || word == "f32" || word == "String" || word == "Vector" || word == "Result" || word == "void";
+
+    if keyword {
+        if unsafe { DARK_THEME } { Hex(0xFF7AB6) } else { Hex(0xB0306A) }
+    } else if kind {
+        if unsafe { DARK_THEME } { Hex(0x6FD3E8) } else { Hex(0x1A7F96) }
+    } else {
+        unsafe { TEXT }
+    }
+}
+
+fn CodeCommentColor() -> u32 {
+    if unsafe { DARK_THEME } { Hex(0x7C8A80) } else { Hex(0x6E8B74) }
+}
+
+fn CodeStringColor() -> u32 {
+    if unsafe { DARK_THEME } { Hex(0xF2B36B) } else { Hex(0xB2561A) }
+}
+
+fn CodeNumberColor() -> u32 {
+    if unsafe { DARK_THEME } { Hex(0xB59CFF) } else { Hex(0x5A3FC0) }
+}
+
+fn IsWordByte(value: u8) -> bool {
+    (value >= b'a' && value <= b'z') || (value >= b'A' && value <= b'Z') || (value >= b'0' && value <= b'9') || value == b'_'
+}
+
+pub class TextView: Widget {
+    pub lines = Vector<String>(),
+    pub line = 0,
+    pub column = 0,
+    pub top = 0,
+    pub left = 0,
+    pub modified = false,
+    pub readonly = false,
+    anchor_line = -1,
+    anchor_column = 0,
+    selecting = false,
+    dragging = false,
+    pub gutter = false,
+    pub highlight = false;
+
+    TextView(&mut this, command: u32): Widget() {
+        this.command = command;
+        this.focusable = true;
+        this.lines.PushBack(String());
+    }
+
+    pub fn SetText(&mut this, text: &String) {
+        this.lines.Clear();
+        let mut current = String();
+
+        for character in text.Chars() {
+            if character == '\n' {
+                this.lines.PushBack(current);
+                current = String();
+            } else if character == '\t' {
+                current += "    ";
+            } else if character != '\r' {
+                current += character;
+            }
+        }
+
+        this.lines.PushBack(current);
+        (this.line, this.column, this.top, this.left) = (0, 0, 0, 0);
+        this.anchor_line = -1;
+        this.modified = false;
+    }
+
+    pub fn HasSelection(&this) -> bool {
+        this.anchor_line >= 0 && (this.anchor_line != this.line || this.anchor_column != this.column)
+    }
+
+    fn SelectionBounds(&this) -> (i32, i32, i32, i32) {
+        let anchor_first = this.anchor_line < this.line || (this.anchor_line == this.line && this.anchor_column < this.column);
+
+        if anchor_first { (this.anchor_line, this.anchor_column, this.line, this.column) } else { (this.line, this.column, this.anchor_line, this.anchor_column) }
+    }
+
+    pub fn SelectedText(&this) -> String {
+        if !this.HasSelection() {
+            return String();
+        }
+
+        let (first_line, first_column, last_line, last_column) = this.SelectionBounds();
+
+        if first_line == last_line {
+            return this.lines[first_line as usize].SubString(first_column as usize, (last_column - first_column) as usize);
+        }
+
+        let mut text = this.lines[first_line as usize].SubString(first_column as usize);
+
+        for index in (first_line + 1)..last_line {
+            text += '\n';
+            text += this.lines[index as usize];
+        }
+
+        text += '\n';
+        text += this.lines[last_line as usize].SubString(0, last_column as usize);
+        text
+    }
+
+    pub fn DeleteSelection(&mut this) -> bool {
+        if !this.HasSelection() {
+            this.anchor_line = -1;
+            return false;
+        }
+
+        let (first_line, first_column, last_line, last_column) = this.SelectionBounds();
+        let joined = this.lines[first_line as usize].SubString(0, first_column as usize) + this.lines[last_line as usize].SubString(last_column as usize);
+        this.lines[first_line as usize] = joined;
+        let mut count = last_line - first_line;
+
+        while count > 0 {
+            this.lines.RemoveAt((first_line + 1) as usize);
+            count -= 1;
+        }
+
+        (this.line, this.column, this.anchor_line) = (first_line, first_column, -1);
+        this.Changed();
+        true
+    }
+
+    fn SplitLine(&mut this) {
+        let current = this.lines[this.line as usize].Copy();
+        this.lines[this.line as usize] = current.SubString(0, this.column as usize);
+        this.lines.Insert((this.line + 1) as usize, current.SubString(this.column as usize));
+        this.line += 1;
+        this.column = 0;
+        this.Changed();
+    }
+
+    pub fn InsertText(&mut this, text: &String) {
+        this.DeleteSelection();
+        let mut piece = String();
+
+        for character in text.Chars() {
+            if character == '\n' {
+                this.Insert(&piece);
+                piece = String();
+                this.SplitLine();
+            } else if character == '\t' {
+                piece += "    ";
+            } else if character != '\r' {
+                piece += character;
+            }
+        }
+
+        this.Insert(&piece);
+        this.Follow();
+    }
+
+    pub fn SelectAll(&mut this) {
+        (this.anchor_line, this.anchor_column) = (0, 0);
+        this.line = this.lines.Length() as i32 - 1;
+        this.column = this.LineLength(this.line);
+        this.Follow();
+    }
+
+    pub fn Text(&this) -> String {
+        let mut text = String();
+
+        for i in 0..this.lines.Length() {
+            text += this.lines[i];
+
+            if i + 1 < this.lines.Length() {
+                text += '\n';
+            }
+        }
+
+        text
+    }
+
+    fn VisibleLines(&this) -> i32 {
+        Max(this.bounds.height / LINE_HEIGHT, 1)
+    }
+
+    fn VisibleColumns(&this) -> i32 {
+        Max((this.bounds.width - SCROLL_WIDTH - 8 - this.GutterWidth()) / FONT_WIDTH, 1)
+    }
+
+    fn GutterWidth(&this) -> i32 {
+        if !this.gutter {
+            return 0;
+        }
+
+        let mut digits = 1;
+        let mut count = this.lines.Length() as i32;
+
+        while count >= 10 {
+            count /= 10;
+            digits += 1;
+        }
+
+        Max(digits, 2) * FONT_WIDTH + 12
+    }
+
+    fn TextLeft(&this) -> i32 {
+        this.bounds.x + 6 + this.GutterWidth()
+    }
+
+    pub fn Find(&mut this, needle: &String) -> bool {
+        if needle.Empty() {
+            return false;
+        }
+
+        let count = this.lines.Length() as i32;
+        let wanted = needle.ToLower();
+
+        for step in 0..(count + 1) {
+            let index = (this.line + step) % count;
+            let text = this.lines[index as usize].ToLower();
+            let from = if step == 0 { NextColumn(&text, this.column) } else { 0 };
+
+            if let Some(found) = text.SubString(from as usize).Find(&wanted) {
+                let position = from + found as i32;
+                (this.anchor_line, this.anchor_column) = (index, position);
+                (this.line, this.column) = (index, position + wanted.Length() as i32);
+                this.Follow();
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn CommentAt(&this, index: i32) -> bool {
+        let mut inside = false;
+
+        for i in 0..index {
+            let text = &this.lines[i as usize];
+            let length = text.Length();
+            let mut j: usize = 0;
+
+            while j + 1 < length {
+                let (a, b) = (text[j], text[j + 1]);
+
+                if inside && a == b'*' && b == b'/' {
+                    inside = false;
+                    j += 2;
+                } else if !inside && a == b'/' && b == b'/' {
+                    break;
+                } else if !inside && a == b'/' && b == b'*' {
+                    inside = true;
+                    j += 2;
+                } else if !inside && a == b'"' {
+                    j += 1;
+
+                    while j < length && text[j] != b'"' {
+                        j += if text[j] == b'\\' { 2 } else { 1 };
+                    }
+
+                    j += 1;
+                } else {
+                    j += 1;
+                }
+            }
+        }
+
+        inside
+    }
+
+    fn DrawCode(&mut this, surface: &mut Surface, x: i32, y: i32, index: i32, comment: bool) -> bool {
+        let text = this.lines[index as usize].Copy();
+        let length = text.Length() as i32;
+        let mut colors = Vector<u32>();
+        colors.Resize(length as usize);
+        let mut inside = comment;
+        let mut i = 0;
+
+        while i < length {
+            let value = text[i as usize];
+            let next = if i + 1 < length { text[(i + 1) as usize] } else { 0 };
+
+            if inside {
+                colors[i as usize] = CodeCommentColor();
+
+                if value == b'*' && next == b'/' && i + 1 < length {
+                    colors[(i + 1) as usize] = CodeCommentColor();
+                    inside = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else if value == b'/' && next == b'/' {
+                while i < length {
+                    colors[i as usize] = CodeCommentColor();
+                    i += 1;
+                }
+            } else if value == b'/' && next == b'*' {
+                inside = true;
+                colors[i as usize] = CodeCommentColor();
+                colors[(i + 1) as usize] = CodeCommentColor();
+                i += 2;
+            } else if value == b'"' || value == b'\'' {
+                let quote = value;
+                colors[i as usize] = CodeStringColor();
+                i += 1;
+
+                while i < length {
+                    let current = text[i as usize];
+                    colors[i as usize] = CodeStringColor();
+
+                    if current == b'\\' && i + 1 < length {
+                        colors[(i + 1) as usize] = CodeStringColor();
+                        i += 2;
+                        continue;
+                    }
+
+                    i += 1;
+
+                    if current == quote {
+                        break;
+                    }
+                }
+            } else if value >= b'0' && value <= b'9' {
+                while i < length && IsWordByte(text[i as usize]) {
+                    colors[i as usize] = CodeNumberColor();
+                    i += 1;
+                }
+            } else if IsWordByte(value) {
+                let start = i;
+
+                while i < length && IsWordByte(text[i as usize]) {
+                    i += 1;
+                }
+
+                let color = CodeWordColor(text.SubString(start as usize, (i - start) as usize));
+
+                for j in start..i {
+                    colors[j as usize] = color;
+                }
+            } else {
+                unsafe { colors[i as usize] = TEXT; }
+                i += 1;
+            }
+        }
+
+        let first = this.left;
+        let last = Min(length, this.left + this.VisibleColumns() + 1);
+        let mut start = first;
+
+        while start < last {
+            let color = colors[start as usize];
+            let mut end = start + 1;
+
+            while end < last && colors[end as usize] == color {
+                end += 1;
+            }
+
+            surface.MonoText(x + (start - first) * FONT_WIDTH, y, text.AsBytes()[start as usize..end as usize], end - start, color);
+            start = end;
+        }
+
+        inside
+    }
+
+    fn LineLength(&this, index: i32) -> i32 {
+        this.lines[index as usize].Length() as i32
+    }
+
+    fn Follow(&mut this) {
+        let count = this.lines.Length() as i32;
+        this.line = Clamp(this.line, 0, count - 1);
+        this.column = Clamp(this.column, 0, this.LineLength(this.line));
+        this.column = this.lines[this.line as usize].FloorBoundary(this.column as usize) as i32;
+
+        if this.line < this.top {
+            this.top = this.line;
+        } else if this.line >= this.top + this.VisibleLines() {
+            this.top = this.line - this.VisibleLines() + 1;
+        }
+
+        if this.column < this.left {
+            this.left = Max(this.column - 8, 0);
+        } else if this.column >= this.left + this.VisibleColumns() {
+            this.left = this.column - this.VisibleColumns() + 8;
+        }
+    }
+
+    fn Changed(&mut this) {
+        this.modified = true;
+        this.Fire(this.command);
+    }
+
+    fn Insert(&mut this, text: &String) {
+        let current = &this.lines[this.line as usize];
+        let updated = current.SubString(0, this.column as usize) + text + current.SubString(this.column as usize);
+        this.lines[this.line as usize] = updated;
+        this.column += text.Length() as i32;
+        this.Changed();
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let b = this.bounds;
+        let saved = surface.clip;
+        surface.SetClip(b.Intersect(&saved));
+        unsafe { surface.FillRect(&b, CONTENT); }
+        let count = this.lines.Length() as i32;
+        let mut index = this.top;
+        let mut y = b.y + 2;
+        let selected = this.HasSelection();
+        let (first_line, first_column, last_line, last_column) = if selected { this.SelectionBounds() } else { (0, 0, -1, 0) };
+        let text_left = this.TextLeft();
+        let gutter = this.GutterWidth();
+        let mut comment = if this.highlight { this.CommentAt(this.top) } else { false };
+
+        if gutter > 0 {
+            unsafe {
+                surface.Fill(b.x, b.y, gutter, b.height, SIDEBAR);
+                surface.Fill(b.x + gutter - 1, b.y, 1, b.height, SEPARATOR);
+            }
+        }
+
+        while index < count && y < b.Bottom() {
+            if gutter > 0 {
+                let number = String::FromInteger((index + 1) as u32);
+                surface.MonoText(b.x + gutter - 6 - number.Length() as i32 * FONT_WIDTH, y, number.AsBytes(), number.Length() as i32, if index == this.line { unsafe { TEXT } } else { unsafe { TEXT_DIM } });
+            }
+
+            let text_length = this.lines[index as usize].Length() as i32;
+
+            if index >= first_line && index <= last_line {
+                let start = if index == first_line { first_column } else { 0 };
+                let end = if index == last_line { last_column } else { text_length + 1 };
+                let left = text_left + (start - this.left) * FONT_WIDTH;
+                surface.Fill(Max(left, text_left), y, Max((end - start) * FONT_WIDTH - Max(text_left - left, 0), 0), FONT_HEIGHT, if this.focused { unsafe { ACCENT_SOFT } } else { unsafe { BUTTON_DOWN } });
+            }
+
+            if this.highlight {
+                comment = this.DrawCode(surface, text_left, y, index, comment);
+            } else if text_length > this.left {
+                unsafe { surface.MonoText(text_left, y, this.lines[index as usize].AsBytes()[this.left as usize..], this.VisibleColumns() + 1, TEXT); }
+            }
+
+            if this.focused && index == this.line {
+                unsafe { surface.Fill(text_left + (this.column - this.left) * FONT_WIDTH, y, 2, FONT_HEIGHT, ACCENT); }
+            }
+
+            index += 1;
+            y += LINE_HEIGHT;
+        }
+
+        DrawScrollBar(surface, b.Right() - SCROLL_WIDTH, b.y, b.height, this.top, this.VisibleLines(), count);
+        surface.clip = saved;
+    }
+
+    pub override fn MouseDown(&mut this, x: i32, y: i32, clicks: u32) {
+        let count = this.lines.Length() as i32;
+
+        if count > this.VisibleLines() && x >= this.bounds.Right() - SCROLL_WIDTH {
+            this.dragging = true;
+            this.MouseDrag(x, y);
+            return;
+        }
+
+        this.PlaceCaret(x, y);
+        (this.anchor_line, this.anchor_column) = (this.line, this.column);
+        this.selecting = true;
+    }
+
+    fn PlaceCaret(&mut this, x: i32, y: i32) {
+        let count = this.lines.Length() as i32;
+
+        if y < this.bounds.y && this.top > 0 {
+            this.top -= 1;
+        } else if y >= this.bounds.Bottom() && this.top + this.VisibleLines() < count {
+            this.top += 1;
+        }
+
+        this.line = Clamp(this.top + (y - this.bounds.y - 2) / LINE_HEIGHT, 0, count - 1);
+        this.column = Clamp(this.left + (x - this.TextLeft() + FONT_WIDTH / 2) / FONT_WIDTH, 0, this.LineLength(this.line));
+        this.column = this.lines[this.line as usize].FloorBoundary(this.column as usize) as i32;
+    }
+
+    pub override fn MouseDrag(&mut this, x: i32, y: i32) {
+        if this.dragging {
+            this.top = ScrollFromThumb(y - this.bounds.y, this.bounds.height, this.VisibleLines(), this.lines.Length() as i32);
+        } else if this.selecting {
+            this.PlaceCaret(x, y);
+        }
+    }
+
+    pub override fn MouseUp(&mut this, x: i32, y: i32) {
+        this.dragging = false;
+        this.selecting = false;
+
+        if !this.HasSelection() {
+            this.anchor_line = -1;
+        }
+    }
+
+    pub override fn Wheel(&mut this, amount: i32) {
+        let count = this.lines.Length() as i32;
+        this.top = Clamp(this.top - amount * 3, 0, Max(count - this.VisibleLines(), 0));
+    }
+
+    pub override fn Key(&mut this, key: u32) -> bool {
+        let editing = IsPrintable(key) || key == KEY_TAB || key == KEY_ENTER || key == KEY_NEWLINE || key == KEY_BACKSPACE || key == KEY_ERASE || key == KEY_DELETE;
+
+        if editing && !this.readonly && this.HasSelection() {
+            this.DeleteSelection();
+
+            if key == KEY_BACKSPACE || key == KEY_ERASE || key == KEY_DELETE {
+                this.Follow();
+                return true;
+            }
+        } else if !editing || !this.readonly {
+            this.anchor_line = -1;
+        }
+
+        let count = this.lines.Length() as i32;
+
+        match key {
+            KEY_UP => { this.line -= 1; },
+            KEY_DOWN => { this.line += 1; },
+            KEY_LEFT => {
+                if this.column > 0 {
+                    this.column = PreviousColumn(&this.lines[this.line as usize], this.column);
+                } else if this.line > 0 {
+                    this.line -= 1;
+                    this.column = this.LineLength(this.line);
+                }
+            },
+            KEY_RIGHT => {
+                if this.column < this.LineLength(this.line) {
+                    this.column = NextColumn(&this.lines[this.line as usize], this.column);
+                } else if this.line + 1 < count {
+                    this.line += 1;
+                    this.column = 0;
+                }
+            },
+            KEY_HOME => { this.column = 0; },
+            KEY_END => { this.column = this.LineLength(this.line); },
+            KEY_PAGE_UP => {
+                this.line -= this.VisibleLines();
+                this.top -= this.VisibleLines();
+                this.top = Max(this.top, 0);
+            },
+            KEY_PAGE_DOWN => {
+                this.line += this.VisibleLines();
+                this.top += this.VisibleLines();
+                this.top = Clamp(this.top, 0, Max(count - this.VisibleLines(), 0));
+            },
+            _ if this.readonly => { return false; },
+            _ if IsPrintable(key) => { this.Insert(CharacterString(key)); },
+            KEY_TAB => {
+                let spaces = TAB_SPACES - this.column % TAB_SPACES;
+                let mut text = String();
+
+                for _ in 0..spaces {
+                    text += ' ';
+                }
+
+                this.Insert(&text);
+            },
+            KEY_ENTER | KEY_NEWLINE => { this.SplitLine(); },
+            KEY_BACKSPACE | KEY_ERASE => {
+                if this.column > 0 {
+                    let current = this.lines[this.line as usize].Copy();
+                    let start = PreviousColumn(&current, this.column);
+                    this.lines[this.line as usize] = current.SubString(0, start as usize) + current.SubString(this.column as usize);
+                    this.column = start;
+                    this.Changed();
+                } else if this.line > 0 {
+                    let current = this.lines.RemoveAt(this.line as usize);
+                    this.line -= 1;
+                    this.column = this.LineLength(this.line);
+                    let joined = this.lines[this.line as usize] + current;
+                    this.lines[this.line as usize] = joined;
+                    this.Changed();
+                }
+            },
+            KEY_DELETE => {
+                if this.column < this.LineLength(this.line) {
+                    let current = this.lines[this.line as usize].Copy();
+                    this.lines[this.line as usize] = current.SubString(0, this.column as usize) + current.SubString(NextColumn(&current, this.column) as usize);
+                    this.Changed();
+                } else if this.line + 1 < count {
+                    let next = this.lines.RemoveAt((this.line + 1) as usize);
+                    let joined = this.lines[this.line as usize] + next;
+                    this.lines[this.line as usize] = joined;
+                    this.Changed();
+                }
+            },
+            _ => { return false; }
+        }
+
+        this.Follow();
+        true
+    }
+}
+
+pub class Meter: Widget {
+    pub value: u32 = 0,
+    pub maximum: u32 = 1,
+    pub color: u32 = METER;
+
+    Meter(&mut this): Widget() {}
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let b = this.bounds;
+        unsafe { surface.RoundedFill(b.x, b.y, b.width, b.height, b.height / 2, METER_BACK); }
+        let fill = if this.maximum == 0 { 0 } else { ((this.value / 64) * (b.width as u32) / Max((this.maximum / 64) as i32, 1) as u32) as i32 };
+
+        if fill > 0 {
+            surface.RoundedFill(b.x, b.y, Max(Min(fill, b.width), b.height), b.height, b.height / 2, this.color);
+        }
+    }
+}

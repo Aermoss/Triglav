@@ -14,27 +14,30 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir" : *]
+use std::io::WriteLine;
+use Common::System::{ErrorMessage, FILE_OK};
 
 const SYSTEM_MOVE: u32 = 23;
 
 fn MovePath(source: &String, destination: &String) -> u32 {
     let mut result: u32 = 0;
 
-    volatile asm : a7(SYSTEM_MOVE), a0(source.Data()), a1(destination.Data()) -> {
-        ecall
-    } -> a0(result) : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_MOVE), a0(source.Data()), a1(destination.Data()) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
 
     result
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     if args.Length() != 3 {
         WriteLine("Usage: mv <source> <target>");
         return 1;
     }
 
-    let code = MovePath(args[1], args[2]);
+    let code = MovePath(&args[1], &args[2]);
 
     if code != FILE_OK {
         WriteLine(ErrorMessage(code));

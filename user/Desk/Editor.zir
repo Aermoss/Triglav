@@ -1,0 +1,264 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::{File, FileExists};
+use Common::Draw::Surface;
+use Common::GUI::{App, COMMAND_LAUNCH_COMMAND, Create, ICON_EDITOR, MakeMenu};
+use Common::System::ErrorMessage;
+use Common::Widgets::{SEPARATOR, TEXT_DIM, TextView, WINDOW_FACE};
+use Desk::Shared::*;
+
+const EDITOR_CHANGED: u32 = 1;
+const EDITOR_SAVE: u32 = 2;
+const EDITOR_SAVE_AS: u32 = 3;
+const EDITOR_DO_SAVE_AS: u32 = 4;
+const EDITOR_OPEN: u32 = 5;
+const EDITOR_DO_OPEN: u32 = 6;
+const EDITOR_DISCARD: u32 = 7;
+const EDITOR_REVERT: u32 = 8;
+const EDITOR_STATUS_HEIGHT: i32 = 20;
+const EDITOR_CUT: u32 = 9;
+const EDITOR_COPY: u32 = 10;
+const EDITOR_PASTE: u32 = 11;
+const EDITOR_SELECT_ALL: u32 = 12;
+const EDITOR_FIND: u32 = 13;
+const EDITOR_DO_FIND: u32 = 14;
+const EDITOR_FIND_NEXT: u32 = 15;
+const EDITOR_BUILD: u32 = 16;
+const EDITOR_RUN: u32 = 17;
+
+pub class EditorApp: App {
+    pub path = String(),
+    view: &mut TextView,
+    discarded = false,
+    needle = String();
+
+    EditorApp(&mut this, path: &String): App("Editor", ICON_EDITOR) {
+        this.view = Create<TextView>(EDITOR_CHANGED);
+        this.view.gutter = true;
+        this.Add(this.view);
+        this.FocusWidget(this.view);
+        let mut file = MakeMenu("File");
+        file.Add("New", "", COMMAND_LAUNCH_EDITOR_NEW);
+        file.Add("Open...", "Ctrl+O", EDITOR_OPEN);
+        file.Separator();
+        file.Add("Save", "Ctrl+S", EDITOR_SAVE);
+        file.Add("Save As...", "", EDITOR_SAVE_AS);
+        file.Add("Revert to Saved", "", EDITOR_REVERT);
+        this.menus.PushBack(file);
+        let mut edit = MakeMenu("Edit");
+        edit.Add("Cut", "Ctrl+X", EDITOR_CUT);
+        edit.Add("Copy", "Ctrl+C", EDITOR_COPY);
+        edit.Add("Paste", "Ctrl+V", EDITOR_PASTE);
+        edit.Separator();
+        edit.Add("Select All", "Ctrl+A", EDITOR_SELECT_ALL);
+        edit.Separator();
+        edit.Add("Find...", "Ctrl+F", EDITOR_FIND);
+        edit.Add("Find Next", "Ctrl+G", EDITOR_FIND_NEXT);
+        this.menus.PushBack(edit);
+        let mut build = MakeMenu("Build");
+        build.Add("Build", "Ctrl+B", EDITOR_BUILD);
+        build.Add("Run", "Ctrl+R", EDITOR_RUN);
+        this.menus.PushBack(build);
+
+        if !path.Empty() {
+            this.Load(path);
+        }
+    }
+
+    pub fn Title(&this) -> String {
+        let name = if this.path.Empty() { "Untitled".ToString() } else { PathName(&this.path) };
+        if this.view.modified { name + " - Edited" } else { name }
+    }
+
+    fn UpdateTitle(&mut this) {
+        if let Some(window) = this.window {
+            let title = this.Title();
+
+            if title != window.title {
+                window.title = title;
+                this.GetDesktop().Damage(&window.frame);
+            }
+        }
+    }
+
+    fn Load(&mut this, path: &String) -> bool {
+        match File::ReadText(path) {
+            Ok(text) => {
+                this.view.SetText(&text);
+                this.path = path.Copy();
+                this.view.highlight = HasExtension(&this.path, ".zir");
+                true
+            },
+            Err(error) => {
+                if this.desktop.IsSome() {
+                    this.GetDesktop().Notify(Some(this), "Editor", ErrorMessage(&error));
+                }
+
+                false
+            }
+        }
+    }
+
+    fn Save(&mut this) {
+        if this.path.Empty() {
+            this.Command(EDITOR_SAVE_AS);
+            return;
+        }
+
+        match File::WriteText(&this.path, this.view.Text()) {
+            Ok(_value) => {
+                this.view.modified = false;
+            },
+            Err(error) => {
+                this.GetDesktop().Notify(Some(this), "Editor", ErrorMessage(&error));
+            }
+        }
+
+        this.UpdateTitle();
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.view.Place(0, 0, width, height - EDITOR_STATUS_HEIGHT);
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        let (width, height) = (surface.width, surface.height);
+        this.PaintWidgets(surface);
+        unsafe {
+            surface.Fill(0, height - EDITOR_STATUS_HEIGHT, width, EDITOR_STATUS_HEIGHT, WINDOW_FACE);
+            surface.Fill(0, height - EDITOR_STATUS_HEIGHT, width, 1, SEPARATOR);
+        }
+        let status = "Line " + String::FromInteger((this.view.line + 1) as u32) + ", Column " + String::FromInteger((this.view.column + 1) as u32) +
+            "   " + String::FromInteger(this.view.lines.Length() as u32) + " lines";
+        unsafe { surface.Text(8, height - EDITOR_STATUS_HEIGHT + 2, &status, TEXT_DIM); }
+        this.UpdateTitle();
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        match key {
+            CONTROL_S => { this.Save(); },
+            CONTROL_O => { this.Command(EDITOR_OPEN); },
+            CONTROL_X => { this.Command(EDITOR_CUT); },
+            CONTROL_C => { this.Command(EDITOR_COPY); },
+            CONTROL_V => { this.Command(EDITOR_PASTE); },
+            CONTROL_A => { this.Command(EDITOR_SELECT_ALL); },
+            CONTROL_F => { this.Command(EDITOR_FIND); },
+            CONTROL_G => { this.Command(EDITOR_FIND_NEXT); },
+            CONTROL_B => { this.Command(EDITOR_BUILD); },
+            CONTROL_R => { this.Command(EDITOR_RUN); },
+            _ => { this.DefaultKey(key); }
+        }
+    }
+
+    pub override fn Unsaved(&mut this) -> bool {
+        this.view.modified && !this.discarded
+    }
+
+    pub override fn Closing(&mut this) -> bool {
+        if this.view.modified && !this.discarded {
+            this.GetDesktop().Alert(Some(this), "Editor", "Discard your unsaved changes?", "Discard", EDITOR_DISCARD);
+            return false;
+        }
+
+        true
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        match command {
+            EDITOR_SAVE => { this.Save(); },
+            EDITOR_SAVE_AS => {
+                let name = if this.path.Empty() { "/untitled.txt".ToString() } else { this.path.Copy() };
+                this.GetDesktop().Prompt(Some(this), "Save As", "Save the file as:", &name, EDITOR_DO_SAVE_AS);
+            },
+            EDITOR_DO_SAVE_AS => {
+                this.path = this.reply.Copy();
+                this.view.highlight = HasExtension(&this.path, ".zir");
+                this.Save();
+            },
+            EDITOR_FIND => {
+                let needle = this.needle.Copy();
+                this.GetDesktop().Prompt(Some(this), "Find", "Text to find:", &needle, EDITOR_DO_FIND);
+            },
+            EDITOR_DO_FIND | EDITOR_FIND_NEXT => {
+                if command == EDITOR_DO_FIND {
+                    this.needle = this.reply.Copy();
+                }
+
+                let needle = this.needle.Copy();
+
+                if !needle.Empty() && !this.view.Find(&needle) {
+                    this.GetDesktop().Notify(Some(this), "Editor", "The text was not found.");
+                }
+            },
+            EDITOR_BUILD | EDITOR_RUN => {
+                if !HasExtension(&this.path, ".zir") {
+                    this.GetDesktop().Notify(Some(this), "Editor", "Save the file with a .zir name to build it.");
+                    return;
+                }
+
+                if command == EDITOR_BUILD {
+                    this.Save();
+                    this.GetDesktop().Execute("/zirconc".ToString(), "zirconc " + this.path);
+                    return;
+                } else {
+                    let program = this.path.SubString(0, this.path.Length() - 4);
+
+                    if !FileExists(&program) {
+                        this.GetDesktop().Notify(Some(this), "Editor", "Build the program first.");
+                        return;
+                    }
+
+                    this.GetDesktop().document = program.Copy();
+                    this.GetDesktop().arguments = PathName(&program);
+                }
+
+                this.GetDesktop().Dispatch(COMMAND_LAUNCH_COMMAND, None);
+            },
+            EDITOR_OPEN => { this.GetDesktop().Prompt(Some(this), "Open", "Path of the file to open:", "/".ToString(), EDITOR_DO_OPEN); },
+            EDITOR_DO_OPEN => {
+                let path = this.reply.Copy();
+                this.Load(&path);
+                this.UpdateTitle();
+            },
+            EDITOR_REVERT if !this.path.Empty() => {
+                let path = this.path.Copy();
+                this.Load(&path);
+                this.UpdateTitle();
+            },
+            EDITOR_CUT | EDITOR_COPY => {
+                if this.view.HasSelection() {
+                    this.GetDesktop().text_clipboard = this.view.SelectedText();
+
+                    if command == EDITOR_CUT {
+                        this.view.DeleteSelection();
+                    }
+                }
+            },
+            EDITOR_PASTE => {
+                let text = this.GetDesktop().text_clipboard.Copy();
+                this.view.InsertText(&text);
+            },
+            EDITOR_SELECT_ALL => { this.view.SelectAll(); },
+            EDITOR_DISCARD => {
+                this.discarded = true;
+                this.Close();
+            },
+            COMMAND_LAUNCH_EDITOR_NEW => { this.GetDesktop().Dispatch(command, None); },
+            _ => {}
+        }
+    }
+}

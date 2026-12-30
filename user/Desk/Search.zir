@@ -1,0 +1,191 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::file::{EntryKind,   ListFolder};
+use Common::Draw::{Clamp, Surface};
+use Common::GUI::*;
+use Common::Input::{KEY_DOWN, KEY_ESCAPE, KEY_UP};
+use Common::Widgets::*;
+use Desk::Shared::*;
+
+const SEARCH_FIELD: u32 = 1;
+const SEARCH_LIST: u32 = 2;
+const SEARCH_OPEN: u32 = 3;
+pub const SEARCH_WIDTH: i32 = 440;
+pub const SEARCH_HEIGHT: i32 = 320;
+
+class SearchItem {
+    pub name = String(),
+    pub detail = String(),
+    pub path = String(),
+    pub command: u32 = 0,
+    pub kind: u32 = 0
+}
+
+pub class SearchApp: App {
+    field: &mut TextField,
+    list: &mut ListView,
+    items = Vector<SearchItem>(),
+    shown = Vector<usize>(),
+    query = String();
+
+    SearchApp(&mut this): App("Search", ICON_ABOUT) {
+        this.field = Create<TextField>(SEARCH_FIELD);
+        this.field.placeholder = "Type a program, app or file name".ToString();
+        this.list = Create<ListView>(SEARCH_LIST, SEARCH_OPEN);
+        this.list.header = false;
+        this.list.focusable = false;
+        this.list.AddColumn("Name", 220, false);
+        this.list.AddColumn("Kind", 160, false);
+        this.Add(this.field);
+        this.Add(this.list);
+        this.FocusWidget(this.field);
+        this.AddCommand("Files", "App", COMMAND_LAUNCH_FILES_NEW, ICON_FOLDER);
+        this.AddCommand("Editor", "App", COMMAND_LAUNCH_EDITOR_NEW, ICON_TEXT);
+        this.AddCommand("Terminal", "App", COMMAND_LAUNCH_TERMINAL, ICON_PROGRAM);
+        this.AddCommand("Activity", "App", COMMAND_LAUNCH_ACTIVITY, ICON_PROGRAM);
+        this.AddCommand("Settings", "App", COMMAND_LAUNCH_SETTINGS, ICON_PROGRAM);
+        this.AddCommand("Calculator", "App", COMMAND_LAUNCH_CALCULATOR, ICON_PROGRAM);
+        this.AddCommand("Paint", "App", COMMAND_LAUNCH_PAINT_NEW, ICON_PROGRAM);
+        this.AddCommand("Snake", "Game", COMMAND_LAUNCH_SNAKE, ICON_PROGRAM);
+        this.AddCommand("Mines", "Game", COMMAND_LAUNCH_MINES, ICON_PROGRAM);
+        this.AddCommand("About This Svarog", "App", COMMAND_LAUNCH_ABOUT, ICON_FILE);
+        this.AddFolder("/bin".ToString(), "Program");
+        this.AddFolder("/Desktop".ToString(), "Desktop");
+        this.Filter();
+    }
+
+    fn AddCommand(&mut this, name: &str, detail: &str, command: u32, kind: u32) {
+        let mut item = SearchItem();
+        item.name = name.ToString();
+        item.detail = detail.ToString();
+        item.command = command;
+        item.kind = kind;
+        this.items.PushBack(item);
+    }
+
+    fn AddFolder(&mut this, folder: &String, detail: &str) {
+        match ListFolder(folder) {
+            Ok(found) => {
+                let mut entries = found;
+                SortEntries(&mut entries);
+
+                for i in 0..entries.Length() {
+                    let mut item = SearchItem();
+                    item.name = entries[i].name.Copy();
+                    item.detail = detail.ToString();
+                    item.path = PathJoin(folder, &entries[i].name);
+                    item.kind = if entries[i].kind == EntryKind::Folder { ICON_FOLDER } else { FileKind(folder, &entries[i].name) };
+                    this.items.PushBack(item);
+                }
+            },
+            Err(_error) => {}
+        }
+    }
+
+    fn Filter(&mut this) {
+        this.query = this.field.text.ToLower();
+        this.shown.Clear();
+        this.list.Clear();
+
+        for i in 0..this.items.Length() {
+            if this.query.Empty() || this.items[i].name.ToLower().Contains(&this.query) {
+                let row = this.list.AddRow(this.items[i].kind, &this.items[i].name, i as u32);
+                this.list.AddCell(row, &this.items[i].detail);
+                this.shown.PushBack(i);
+            }
+        }
+
+        if !this.shown.Empty() {
+            this.list.Select(0);
+        }
+
+        this.Invalidate();
+    }
+
+    fn Launch(&mut this) {
+        let index = this.list.selected;
+
+        if index < 0 || index as usize >= this.shown.Length() {
+            return;
+        }
+
+        let item = &this.items[this.shown[index as usize]];
+        let desktop = this.GetDesktop();
+
+        if item.command != 0 {
+            let command = item.command;
+            this.Close();
+            desktop.Dispatch(command, None);
+            return;
+        }
+
+        let path = item.path.Copy();
+        let kind = item.kind;
+        let name = item.name.Copy();
+        this.Close();
+
+        if kind == ICON_PROGRAM && IsGraphicsProgram(&name) {
+            desktop.Execute(&path, &name);
+            return;
+        }
+
+        desktop.document = path;
+        desktop.Dispatch(if kind == ICON_FOLDER { COMMAND_LAUNCH_PATH } else if kind == ICON_PROGRAM { COMMAND_LAUNCH_RUN } else if HasExtension(&name, ".bmp") { COMMAND_LAUNCH_VIEWER } else { COMMAND_LAUNCH_DOCUMENT }, None);
+    }
+
+    pub override fn Layout(&mut this, width: i32, height: i32) {
+        this.field.Place(12, 12, width - 24, 26);
+        this.list.Place(0, 50, width, height - 50);
+        this.list.columns[0].width = width - 170;
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        if command == SEARCH_OPEN || command == SEARCH_FIELD {
+            this.Launch();
+        }
+    }
+
+    pub override fn Key(&mut this, key: u32) {
+        match key {
+            KEY_ESCAPE => { this.Close(); },
+            KEY_ENTER | KEY_NEWLINE => { this.Launch(); },
+            KEY_DOWN | KEY_UP => {
+                let count = this.shown.Length() as i32;
+
+                if count > 0 {
+                    let next = Clamp(this.list.selected + if key == KEY_DOWN { 1 } else { -1 }, 0, count - 1);
+                    this.list.Select(next);
+                }
+            },
+            _ => {
+                this.DefaultKey(key);
+
+                if !(this.field.text.ToLower() == this.query) {
+                    this.Filter();
+                }
+            }
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        unsafe {
+            surface.Fill(0, 0, surface.width, surface.height, WINDOW_FACE);
+            surface.Fill(0, 49, surface.width, 1, SEPARATOR);
+        }
+        this.PaintWidgets(surface);
+    }
+}

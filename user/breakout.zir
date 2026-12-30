@@ -1,0 +1,267 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use std::time::Instant;
+use Common::Arcade::{ARCADE_EXIT, ArcadeScreen, Pending, ReadKey, Sleep};
+
+const WIDTH: i32 = 33;
+const HEIGHT: i32 = 17;
+const BRICK_COLUMNS: i32 = 8;
+const BRICK_ROWS: i32 = 3;
+const BRICK_COUNT: usize = (BRICK_COLUMNS * BRICK_ROWS) as usize;
+const LEVEL_COUNT: u32 = 3;
+const PADDLE_Y: i32 = HEIGHT - 1;
+const PADDLE_RADIUS: i32 = 3;
+const PADDLE_STEP: i32 = 2;
+const START_BALLS: u32 = 3;
+const STEP_INTERVAL: u32 = 105;
+const POLL_INTERVAL: u32 = 10;
+
+static layouts: [[&str; BRICK_ROWS as usize]; LEVEL_COUNT as usize] = [
+    ["@#@#@#@#", "#@#@#@#@", "########"],
+    ["..#@@#..", ".##@@##.", "###..###"],
+    ["@.#@@#.@", "@@....@@", "##@##@##"]
+];
+
+enum GameState: u32 { Serve, Playing, Lost, Cleared, Won }
+
+fn BrickAt(x: i32, y: i32) -> i32 {
+    if x <= 0 || x >= WIDTH - 1 || y < 2 || y >= 2 + BRICK_ROWS || (x - 1) % 4 == 3 {
+        return -1;
+    }
+
+    (y - 2) * BRICK_COLUMNS + (x - 1) / 4
+}
+
+class Game {
+    bricks: [u32; BRICK_COUNT] = undefined,
+    paddle: i32 = undefined,
+    ball_x: i32 = undefined,
+    ball_y: i32 = undefined,
+    dx: i32 = undefined,
+    dy: i32 = undefined,
+    level: u32 = undefined,
+    remaining: u32 = undefined,
+    balls: u32 = undefined,
+    score: u32 = undefined,
+    banked = false,
+    pub state = GameState::Serve;
+
+    Game(&mut this) {
+        this.Reset();
+    }
+
+    pub fn Reset(&mut this) {
+        this.level = 0;
+        this.balls = START_BALLS;
+        this.score = 0;
+        this.LoadLevel();
+    }
+
+    pub fn StepInterval(&this) -> u32 {
+        STEP_INTERVAL - this.level * 12
+    }
+
+    fn LoadLevel(&mut this) {
+        this.remaining = 0;
+        for i in 0..BRICK_COUNT {
+            let column = i % BRICK_COLUMNS as usize;
+            let row = i / BRICK_COLUMNS as usize;
+            let tile = layouts[this.level as usize][row][column];
+            this.bricks[i] = if tile == b'@' { 2 } else if tile == b'#' { 1 } else { 0 };
+            if this.bricks[i] > 0 {
+                this.remaining += 1;
+            }
+        }
+
+        this.paddle = WIDTH / 2;
+        this.ResetBall();
+    }
+
+    fn ResetBall(&mut this) {
+        this.ball_x = this.paddle;
+        this.ball_y = PADDLE_Y - 1;
+        this.dx = if this.balls % 2 == 0 { -1 } else { 1 };
+        this.dy = -1;
+        this.banked = false;
+        this.state = GameState::Serve;
+    }
+
+    pub fn Serve(&mut this) {
+        if this.state == GameState::Cleared {
+            this.level += 1;
+            if this.balls < START_BALLS {
+                this.balls += 1;
+            }
+            this.LoadLevel();
+        }
+        this.state = GameState::Playing;
+    }
+
+    pub fn MovePaddle(&mut this, step: i32) {
+        let next = this.paddle + step;
+        let rightmost = WIDTH - 1 - PADDLE_RADIUS;
+        this.paddle = if next < PADDLE_RADIUS { PADDLE_RADIUS } else if next > rightmost { rightmost } else { next };
+        if this.state == GameState::Serve {
+            this.ball_x = this.paddle;
+        }
+    }
+
+    pub fn Step(&mut this) {
+        let mut x = this.ball_x + this.dx;
+        if x < 0 || x >= WIDTH {
+            this.dx = -this.dx;
+            this.banked = true;
+            x = this.ball_x + this.dx;
+        }
+        if this.ball_y == 0 {
+            this.dy = 1;
+        }
+        let y = this.ball_y + this.dy;
+
+        if y == PADDLE_Y {
+            let offset = x - this.paddle;
+            if offset < -PADDLE_RADIUS || offset > PADDLE_RADIUS {
+                this.balls -= 1;
+                if this.balls == 0 {
+                    this.state = GameState::Lost;
+                } else {
+                    this.ResetBall();
+                }
+            } else {
+                if offset != 0 {
+                    this.dx = if offset < 0 { -1 } else { 1 };
+                }
+                this.dy = -1;
+                this.ball_x = x;
+            }
+            return;
+        }
+
+        let brick = BrickAt(x, y);
+        if brick >= 0 && this.bricks[brick as usize] > 0 {
+            let index = brick as usize;
+            let damage = if this.banked { this.bricks[index] } else { 1 };
+            this.bricks[index] -= damage;
+            this.score += damage;
+            this.banked = false;
+            this.dy = -this.dy;
+            if this.bricks[index] == 0 {
+                this.remaining -= 1;
+                if this.remaining == 0 {
+                    this.state = if this.level + 1 == LEVEL_COUNT { GameState::Won } else { GameState::Cleared };
+                }
+            }
+            return;
+        }
+
+        this.ball_x = x;
+        this.ball_y = y;
+    }
+
+    fn Tile(&this, x: i32, y: i32) -> u8 {
+        if x == this.ball_x && y == this.ball_y {
+            return b'o';
+        }
+        if y == PADDLE_Y && x >= this.paddle - PADDLE_RADIUS && x <= this.paddle + PADDLE_RADIUS {
+            return b'=';
+        }
+
+        let brick = BrickAt(x, y);
+        if brick < 0 {
+            return b' ';
+        }
+
+        match this.bricks[brick as usize] {
+            2 => b'@',
+            1 => b'#',
+            _ => b' '
+        }
+    }
+
+    pub fn Draw(&this, screen: &mut ArcadeScreen) {
+        let mut tiles: [u8; (WIDTH * HEIGHT) as usize] = undefined;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                tiles[(y * WIDTH + x) as usize] = this.Tile(x, y);
+            }
+        }
+
+        let mut score = "Score: " + String::FromInteger(this.score);
+        score += "  Balls: " + String::FromInteger(this.balls) + "  Bricks: " + String::FromInteger(this.remaining);
+        score += if this.banked { "  Bank: on" } else { "  Bank: off" };
+        score += "  Level: " + String::FromInteger(this.level + 1) + "/" + String::FromInteger(LEVEL_COUNT);
+        let status = match this.state {
+            GameState::Serve => "Press Space to serve.",
+            GameState::Playing => "Bounce the ball off a side wall to charge an armor-breaking shot.",
+            GameState::Lost => "Out of balls. Press R to try again.",
+            GameState::Cleared => "Level cleared! Press Space to continue.",
+            GameState::Won => "All levels cleared! Press R to play again."
+        };
+        screen.Draw("BREAKOUT", &score, &tiles, WIDTH as usize, HEIGHT as usize, "Arrows/A/D move  Space serve  R restart", status);
+    }
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    if args.Length() != 1 {
+        WriteLine("Usage: breakout");
+        return 1;
+    }
+
+    let mut game = Game();
+    let mut escape: u32 = 0;
+    let mut last_step = Instant::Now();
+    let mut screen = ArcadeScreen();
+    game.Draw(&mut screen);
+
+    loop {
+        let fits = screen.Fits(WIDTH as usize, HEIGHT as usize);
+        let mut redraw = false;
+        if !fits || screen.paused || game.state != GameState::Playing || Pending() {
+            let key = ReadKey(&mut escape);
+            if key == ARCADE_EXIT {
+                screen.Close();
+                return 0;
+            }
+            if screen.HandleKey(key) {
+                last_step = Instant::Now();
+                redraw = true;
+            } else if fits && !screen.paused {
+                if key == b'r' || key == b'R' {
+                    game.Reset();
+                    redraw = true;
+                } else if key == b' ' && (game.state == GameState::Serve || game.state == GameState::Cleared) {
+                    game.Serve();
+                    last_step = Instant::Now();
+                    redraw = true;
+                } else if (game.state == GameState::Serve || game.state == GameState::Playing) && (key == b'a' || key == b'A' || key == b'd' || key == b'D') {
+                    game.MovePaddle(if key == b'a' || key == b'A' { -PADDLE_STEP } else { PADDLE_STEP });
+                    redraw = true;
+                }
+            }
+        }
+        if fits && !screen.paused && game.state == GameState::Playing && last_step.ElapsedMilliseconds() >= game.StepInterval() {
+            game.Step();
+            last_step = Instant::Now();
+            redraw = true;
+        }
+        if redraw {
+            game.Draw(&mut screen);
+        }
+        Sleep(POLL_INTERVAL);
+    }
+}

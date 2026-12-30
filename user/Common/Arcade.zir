@@ -1,0 +1,304 @@
+/*
+ * Copyright 2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::{TriglavConsoleRead, Write};
+use std::time::Instant;
+
+const SYSTEM_CONSOLE_PENDING: u32 = 43;
+const SYSTEM_SLEEP: u32 = 10;
+const DEFAULT_ROWS: usize = 37;
+const DEFAULT_COLUMNS: usize = 100;
+const SIZE_REPLY_TIMEOUT: u32 = 300;
+const REPLY_CAPACITY: usize = 16;
+const TILE_ASPECT: usize = 2;
+pub const ARCADE_EXIT: u8 = b'\x18';
+
+static mut buffered_keys: [u8; REPLY_CAPACITY];
+static mut buffered_count: usize = 0;
+static mut buffered_position: usize = 0;
+
+fn ConsolePending() -> bool {
+    let mut result: u32 = 0;
+    unsafe {
+        volatile asm : a7(SYSTEM_CONSOLE_PENDING) -> {
+            ecall
+        } -> a0(result) : memory;
+    }
+    result == 1
+}
+
+pub fn Pending() -> bool {
+    unsafe { buffered_position < buffered_count || ConsolePending() }
+}
+
+pub fn Sleep(milliseconds: u32) {
+    unsafe {
+        volatile asm : a7(SYSTEM_SLEEP), a0(milliseconds) -> {
+            ecall
+        } : memory;
+    }
+}
+
+fn ReadConsoleByte() -> u8 {
+    let mut key: u8 = 0;
+    unsafe { TriglavConsoleRead(&mut key, 1); }
+    key
+}
+
+pub fn ReadKeyWithArrow(escape: *mut u32) -> (u8, bool) {
+    let key = unsafe { if buffered_position < buffered_count {
+        let saved = buffered_keys[buffered_position];
+        buffered_position += 1;
+        saved
+    } else {
+        ReadConsoleByte()
+    } };
+
+    if key == b'\x1B' {
+        unsafe { *escape = 1; }
+        return (b'\0', false);
+    }
+
+    if unsafe { *escape == 1 && (key == b'[' || key == b'O') } {
+        unsafe { *escape = 2; }
+        return (b'\0', false);
+    }
+
+    if unsafe { *escape == 2 } {
+        if key >= b' ' && key <= b'?' {
+            return (b'\0', false);
+        }
+
+        unsafe { *escape = 0; }
+        let direction = match key {
+            b'A' => b'w',
+            b'B' => b's',
+            b'C' => b'd',
+            b'D' => b'a',
+            _ => 0
+        };
+        return (direction, direction != 0);
+    }
+
+    unsafe { *escape = 0; }
+    (key, false)
+}
+
+pub fn ReadKey(escape: *mut u32) -> u8 {
+    let (key, _) = ReadKeyWithArrow(escape);
+    key
+}
+
+fn QuerySize(rows: usize, columns: usize) -> (usize, usize) {
+    if unsafe { buffered_position < buffered_count } {
+        return (rows, columns);
+    }
+
+    Write("\x1B[999;999H\x1B[6n");
+    let start = Instant::Now();
+    let (mut height, mut width): (usize, usize) = (0, 0);
+    let mut second = false;
+    unsafe {
+        buffered_position = 0;
+        buffered_count = 0;
+    }
+
+    for i in 0..REPLY_CAPACITY {
+        while !ConsolePending() {
+            if start.ElapsedMilliseconds() >= SIZE_REPLY_TIMEOUT {
+                return (rows, columns);
+            }
+            Sleep(10);
+        }
+
+        let key = ReadConsoleByte();
+        unsafe {
+            buffered_keys[i] = key;
+            buffered_count += 1;
+        }
+
+        if i < 2 {
+            if (i == 0 && key != b'\x1B') || (i == 1 && key != b'[') {
+                break;
+            }
+        } else if key.IsAsciiDigit() {
+            let digit = (key - b'0') as usize;
+            if second {
+                width = width * 10 + digit;
+            } else {
+                height = height * 10 + digit;
+            }
+            if height > 999 || width > 999 {
+                break;
+            }
+        } else if key == b';' && !second && height > 0 {
+            second = true;
+        } else if key == b'R' && second && width > 0 {
+            unsafe { buffered_count = 0; }
+            return (if height < DEFAULT_ROWS { height } else { DEFAULT_ROWS }, if width < DEFAULT_COLUMNS { width } else { DEFAULT_COLUMNS });
+        } else {
+            break;
+        }
+    }
+
+    (rows, columns)
+}
+
+pub class ArcadeScreen {
+    rows: usize = DEFAULT_ROWS,
+    columns: usize = DEFAULT_COLUMNS,
+    shown = Vector<String>(),
+    pub paused = false;
+
+    ArcadeScreen(&mut this) {
+        this.Resize();
+    }
+
+    pub fn Resize(&mut this) {
+        let (rows, columns) = QuerySize(this.rows, this.columns);
+        (this.rows, this.columns) = (rows, columns);
+        this.shown.Clear();
+        this.shown.Resize(this.rows);
+        this.Close();
+    }
+
+    pub fn Close(&this) {
+        Write("\x1B[0m\x1B[2J\x1B[H");
+    }
+
+    pub fn HandleKey(&mut this, key: u8) -> bool {
+        if key == b'p' || key == b'P' {
+            this.paused = !this.paused;
+        } else if key == b'\x0C' {
+            this.Resize();
+        } else {
+            return false;
+        }
+
+        true
+    }
+
+    pub fn Fits(&this, width: usize, height: usize) -> bool {
+        this.columns >= width + 2 && this.rows >= height + 5
+    }
+
+    fn ShowRow(&mut this, output: &mut String, row: usize, text: &String, inverse: bool) {
+        let limit = if row == this.rows { this.columns - 1 } else { this.columns };
+        let mut visible = text.SubString(0, text.FloorBoundary(limit));
+        if inverse && visible.Length() < limit {
+            visible += ' ' * (limit - visible.Length());
+        }
+        let previous = &this.shown[row - 1];
+        if previous == visible {
+            return;
+        }
+
+        let mut first: usize = 0;
+        let mut end = visible.Length();
+        let same_width = previous.Length() == end;
+
+        if same_width {
+            while visible[first] == previous[first] {
+                first += 1;
+            }
+            while end > first + 1 && visible[end - 1] == previous[end - 1] {
+                end -= 1;
+            }
+            first = visible.FloorBoundary(first);
+            end = visible.CeilBoundary(end);
+        }
+
+        output += "\x1B[" + String::FromInteger(row as u32);
+        if first > 0 {
+            output += ";" + String::FromInteger((first + 1) as u32);
+        }
+        output += 'H';
+        if inverse {
+            output += "\x1B[7m";
+        }
+        output += visible.SubString(first, end - first);
+        if !same_width && visible.Length() < this.columns {
+            output += "\x1B[K";
+        }
+        if inverse {
+            output += "\x1B[0m";
+        }
+        this.shown[row - 1] = visible;
+    }
+
+    pub fn Draw(&mut this, title: &str, score: &String, tiles: &[u8], width: usize, height: usize, controls: &str, status: &str) {
+        let heading = " " + title;
+        let used = heading.Length() + score.Length() + 1;
+        let gap = if this.columns > used { this.columns - used } else { 2 };
+        let mut output = String();
+
+        if !this.Fits(width, height) {
+            this.ShowRow(&mut output, 1, &heading, true);
+            if this.rows > 2 {
+                let warning = "Need " + String::FromInteger((width + 2) as u32) + " columns and " + String::FromInteger((height + 5) as u32) + " rows.";
+                this.ShowRow(&mut output, 2, &warning, false);
+            }
+            if this.rows > 1 {
+                this.ShowRow(&mut output, this.rows, "^X exit  ^L fit".ToString(), true);
+            }
+            Write(&output);
+            return;
+        }
+
+        this.ShowRow(&mut output, 1, heading + ' ' * gap + score + " ", true);
+        let available_columns = this.columns - 2;
+        let available_rows = this.rows - 5;
+
+        let horizontal_scale = available_columns / (width * TILE_ASPECT);
+        let vertical_scale = available_rows / height;
+        let scale = if horizontal_scale < vertical_scale { horizontal_scale } else { vertical_scale };
+        let tile_columns = if scale > 0 { scale * TILE_ASPECT } else { 1 };
+        let tile_rows = if scale > 0 { scale } else { 1 };
+        let board_columns = width * tile_columns;
+        let board_rows = height * tile_rows;
+
+        let left = (available_columns - board_columns) / 2;
+        let top = 2 + (available_rows - board_rows) / 2;
+        let padding = ' ' * left;
+        let border = padding + "+" + '-' * board_columns + "+";
+        this.ShowRow(&mut output, top, &border, false);
+
+        for y in 0..height {
+            let mut line = padding + "|";
+            for x in 0..width {
+                let tile = tiles[y * width + x] as char;
+                for _ in 0..tile_columns {
+                    line += tile;
+                }
+            }
+            line += '|';
+
+            let row = top + 1 + y * tile_rows;
+            for repeat in 0..tile_rows {
+                this.ShowRow(&mut output, row + repeat, &line, false);
+            }
+        }
+
+        this.ShowRow(&mut output, top + board_rows + 1, &border, false);
+        let common_controls = if this.paused { "^X exit  P resume  ^L fit  " } else { "^X exit  P pause  ^L fit  " };
+        this.ShowRow(&mut output, this.rows - 1, common_controls.ToString() + controls, false);
+        let message = if this.paused { "Paused. Press P to resume." } else { status };
+        this.ShowRow(&mut output, this.rows, " " + message.ToString(), true);
+        if !output.Empty() {
+            Write(&output);
+        }
+    }
+}

@@ -14,9 +14,21 @@
  * limitations under the License.
  */
 
-#[include "src/Devices.zir", "src/Console.zir", "src/Memory.zir", "src/Process.zir", "src/Interrupts.zir", "src/Animation.zir", "src/FileSystem.zir", "src/Executable.zir", "src/Services.zir" : *]
+use src::Animation::RunAnimation;
+use src::Console::{BAUD_RATE, Write, WriteInteger, WriteLine};
+use src::Devices::{CoreCount, InitializeUARTs, SetBaudRate, SetLEDs};
+use src::Executable::ExecuteFile;
+use src::FileSystem::{FileErrorMessage, FileSystemName, HasFileSystem, InitializeFileSystem};
+use src::Interrupts::InitializeInterrupts;
+use src::Memory::{Allocate, InitializeMemory};
+use src::Process::*;
+use src::SD::sd_sectors;
+use src::Services::init_process;
+use src::Trap::*;
+use src::Video::InitializeScreen;
+use src::Volume::FILE_OK;
 
-const SHELL_PATH: *i8 = "/bin/shell";
+const SHELL_PATH: *u8 = "/bin/shell";
 const SHELL_RETRY_DELAY: u32 = 1000;
 const INIT_STACK_SIZE: u32 = 16384;
 
@@ -33,11 +45,11 @@ fn RunInit(argument: u32) {
             return;
         }
 
-        while processes[shell as usize].state != ProcessState::Free && processes[shell as usize].state != ProcessState::Crashed {
+        while unsafe { processes[shell as usize].state != ProcessState::Free && processes[shell as usize].state != ProcessState::Crashed } {
             Sleep(MILLISECONDS_PER_TICK);
         }
 
-        if processes[shell as usize].state == ProcessState::Crashed {
+        if unsafe { processes[shell as usize].state == ProcessState::Crashed } {
             Kill(shell);
         }
 
@@ -58,7 +70,7 @@ fn IdleLoop() {
 
 static mut secondary_stacks: [u32; 8];
 
-fn IdleName(core: u32) -> *i8 {
+fn IdleName(core: u32) -> *u8 {
     match core {
         1 => "idle1",
         2 => "idle2",
@@ -90,18 +102,18 @@ fn StartCores() {
         }
 
         InitializeIdle(core, IdleName(core), stack, KERNEL_STACK_SIZE);
-        secondary_stacks[core as usize] = stack + KERNEL_STACK_SIZE;
+        unsafe { secondary_stacks[core as usize] = stack + KERNEL_STACK_SIZE; }
         core += 1;
     }
 
-    StartSecondaryCores(&secondary_stacks[0] as *u32);
+    unsafe { StartSecondaryCores(&secondary_stacks[0] as *u32); }
 }
 
 @nomangle
 fn SecondaryMain() {
     AcquireKernel();
     let core = ReadCoreID();
-    cores_online[core as usize] = true;
+    unsafe { cores_online[core as usize] = true; }
     SetCurrentProcess(core);
     InitializeInterrupts();
     Write("Core ");
@@ -125,10 +137,10 @@ fn Main(image_end: u32) {
 
     if HasFileSystem() {
         Write("SD card: ");
-        WriteInteger(sd_sectors / 2048);
+        unsafe { WriteInteger(sd_sectors / 2048); }
         Write(" MB, ");
         WriteLine(FileSystemName());
-        init_process = SpawnWithStack("init", RunInit, 0, INIT_STACK_SIZE);
+        unsafe { init_process = SpawnWithStack("init", RunInit, 0, INIT_STACK_SIZE); }
     } else {
         WriteLine("No SD card with a FAT32 or exFAT file system was found, so there is no shell to start.");
     }

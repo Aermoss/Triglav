@@ -1,0 +1,209 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::io::WriteLine;
+use Common::GUI::*;
+use Common::Widgets::Listener;
+use Desk::About::AboutApp;
+use Desk::Activity::ActivityApp;
+use Desk::Calculator::{CALCULATOR_HEIGHT, CALCULATOR_WIDTH, CalculatorApp};
+use Desk::Editor::EditorApp;
+use Desk::Files::FilesApp;
+use Desk::Mines::{MINES_HEIGHT, MINES_WIDTH, MinesApp};
+use Desk::Paint::{CANVAS_HEIGHT, PAINT_HEIGHT, PAINT_WIDTH, PaintApp};
+use Desk::Search::{SEARCH_HEIGHT, SEARCH_WIDTH, SearchApp};
+use Desk::Settings::{LoadSettings, SETTINGS_HEIGHT, SETTINGS_WIDTH, SettingsApp};
+use Desk::Shared::*;
+use Desk::Snake::{SNAKE_HEIGHT, SNAKE_WIDTH, SnakeApp};
+use Desk::Terminal::TerminalApp;
+use Desk::Viewer::{VIEWER_HEIGHT, VIEWER_WIDTH, ViewerApp};
+
+const FILES_WIDTH: i32 = 520;
+const FILES_HEIGHT: i32 = 330;
+const EDITOR_WIDTH: i32 = 460;
+const EDITOR_HEIGHT: i32 = 320;
+const ACTIVITY_WIDTH: i32 = 440;
+const ACTIVITY_HEIGHT: i32 = 330;
+const ABOUT_WIDTH: i32 = 400;
+const ABOUT_HEIGHT: i32 = 230;
+const TERMINAL_WIDTH: i32 = 78 * 8 + 10;
+const TERMINAL_HEIGHT: i32 = 22 * 16 + 8 + 27;
+
+class Launcher: Listener {
+    desktop: &mut Desktop;
+
+    Launcher(&mut this, desktop: &mut Desktop): Listener() {
+        this.desktop = desktop;
+    }
+
+    fn OpenFiles(&mut this, path: &str) {
+        let app = Create<FilesApp>(path.ToString());
+        let title = app.Title();
+        this.desktop.Center(app, &title, FILES_WIDTH, FILES_HEIGHT);
+    }
+
+    fn OpenTerminal(&mut this, path: &String, command_line: &String) {
+        let app = Create<TerminalApp>(path, command_line);
+        let title = app.Title();
+        this.desktop.Center(app, &title, TERMINAL_WIDTH, TERMINAL_HEIGHT);
+    }
+
+    fn OpenFixed(&mut this, app: &mut App, title: &str, width: i32, height: i32) {
+        if let Some(window) = this.desktop.Center(app, title.ToString(), width, height) { window.resizable = false; }
+    }
+
+    fn OpenPaint(&mut this, path: &String) {
+        if !Affordable(PAINT_WIDTH, PAINT_HEIGHT + 2 * CANVAS_HEIGHT) {
+            this.desktop.Notify(None, "Paint", "There is not enough memory to open Paint.");
+            return;
+        }
+
+        let app = Create<PaintApp>(path);
+        let title = app.Title();
+        this.desktop.Center(app, &title, PAINT_WIDTH, PAINT_HEIGHT);
+    }
+
+    fn OpenEditor(&mut this, path: &String) {
+        let app = Create<EditorApp>(path);
+        let title = app.Title();
+        this.desktop.Center(app, &title, EDITOR_WIDTH, EDITOR_HEIGHT);
+    }
+
+    pub override fn Command(&mut this, command: u32) {
+        let desktop = this.desktop;
+
+        match command {
+            COMMAND_LAUNCH_FILES => {
+                if !desktop.Restore(ICON_FILES) {
+                    this.OpenFiles("/");
+                }
+            },
+            COMMAND_LAUNCH_FILES_NEW => { this.OpenFiles("/"); },
+            COMMAND_LAUNCH_PROGRAMS => { this.OpenFiles("/bin"); },
+            COMMAND_LAUNCH_PATH => {
+                let path = desktop.document.Copy();
+                this.OpenFiles(&path);
+            },
+            COMMAND_LAUNCH_SETTINGS => {
+                if !desktop.Restore(ICON_SETTINGS) {
+                    if let Some(window) = desktop.Center(Create<SettingsApp>(), "Settings".ToString(), SETTINGS_WIDTH, SETTINGS_HEIGHT) { window.resizable = false; }
+                }
+            },
+            COMMAND_LAUNCH_CALCULATOR => { this.OpenFixed(Create<CalculatorApp>(), "Calculator", CALCULATOR_WIDTH, CALCULATOR_HEIGHT); },
+            COMMAND_LAUNCH_SNAKE => { this.OpenFixed(Create<SnakeApp>(), "Snake", SNAKE_WIDTH, SNAKE_HEIGHT); },
+            COMMAND_LAUNCH_MINES => { this.OpenFixed(Create<MinesApp>(), "Mines", MINES_WIDTH, MINES_HEIGHT); },
+            COMMAND_LAUNCH_VIEWER => {
+                let path = desktop.document.Copy();
+                let app = Create<ViewerApp>(&path);
+                let title = app.Title();
+                desktop.Center(app, &title, VIEWER_WIDTH, VIEWER_HEIGHT);
+            },
+            COMMAND_LAUNCH_COMMAND => {
+                let path = desktop.document.Copy();
+                let arguments = desktop.arguments.Copy();
+                this.OpenTerminal(&path, &arguments);
+            },
+            COMMAND_LAUNCH_DESKTOP => { this.OpenFiles("/Desktop"); },
+            COMMAND_LAUNCH_SEARCH => {
+                desktop.Show(Create<SearchApp>(), "Search".ToString(), (SCREEN_WIDTH - SEARCH_WIDTH) / 2, MENU_HEIGHT + 60, SEARCH_WIDTH, SEARCH_HEIGHT);
+            },
+            COMMAND_LAUNCH_EDITOR => {
+                if !desktop.Restore(ICON_EDITOR) {
+                    this.OpenEditor(String());
+                }
+            },
+            COMMAND_LAUNCH_EDITOR_NEW => { this.OpenEditor(String()); },
+            COMMAND_LAUNCH_DOCUMENT => {
+                let path = desktop.document.Copy();
+                this.OpenEditor(&path);
+            },
+            COMMAND_LAUNCH_ACTIVITY => {
+                if !desktop.Restore(ICON_ACTIVITY) {
+                    desktop.Center(Create<ActivityApp>(), "Activity".ToString(), ACTIVITY_WIDTH, ACTIVITY_HEIGHT);
+                }
+            },
+            COMMAND_LAUNCH_ABOUT => {
+                if !desktop.Restore(ICON_ABOUT) {
+                    if let Some(window) = desktop.Center(Create<AboutApp>(), "About This Svarog".ToString(), ABOUT_WIDTH, ABOUT_HEIGHT) { window.resizable = false; }
+                }
+            },
+            COMMAND_LAUNCH_TERMINAL => { this.OpenTerminal("/bin/shell".ToString(), "shell".ToString()); },
+            COMMAND_LAUNCH_RUN => {
+                let path = desktop.document.Copy();
+                this.OpenTerminal(&path, PathName(&path));
+            },
+            COMMAND_LAUNCH_PAINT => {
+                if !desktop.Restore(ICON_PAINT) {
+                    this.OpenPaint(String());
+                }
+            },
+            COMMAND_LAUNCH_PAINT_NEW => { this.OpenPaint(String()); },
+            _ => {}
+        }
+    }
+}
+
+fn Main(args: Vector<String>) -> i32 {
+    let mut desktop = Desktop();
+    let mut launcher = Launcher(&mut desktop);
+    desktop.launcher = Some(&mut launcher);
+    desktop.system_menu.Add("About This Svarog", "", COMMAND_LAUNCH_ABOUT);
+    desktop.system_menu.Separator();
+    desktop.system_menu.Add("New Files Window", "", COMMAND_LAUNCH_FILES_NEW);
+    desktop.system_menu.Add("New Editor Window", "", COMMAND_LAUNCH_EDITOR_NEW);
+    desktop.system_menu.Add("Activity", "", COMMAND_LAUNCH_ACTIVITY);
+    desktop.system_menu.Add("Terminal", "", COMMAND_LAUNCH_TERMINAL);
+    desktop.system_menu.Add("Search", "Ctrl+P", COMMAND_LAUNCH_SEARCH);
+    desktop.system_menu.Add("Settings", "", COMMAND_LAUNCH_SETTINGS);
+    desktop.system_menu.Add("Calculator", "", COMMAND_LAUNCH_CALCULATOR);
+    desktop.system_menu.Add("Paint", "", COMMAND_LAUNCH_PAINT_NEW);
+    desktop.system_menu.Add("Snake", "", COMMAND_LAUNCH_SNAKE);
+    desktop.system_menu.Add("Mines", "", COMMAND_LAUNCH_MINES);
+    desktop.system_menu.Add("Switch Window", "Ctrl+T", 0);
+    desktop.system_menu.Separator();
+    desktop.system_menu.Add("Show Frame Rate", "", COMMAND_SHOW_RATE);
+    desktop.system_menu.Separator();
+    desktop.system_menu.Add("Lock Screen", "Ctrl+L", COMMAND_LOCK);
+    desktop.system_menu.Add("Log Out", "Ctrl+Q", COMMAND_QUIT);
+    desktop.desktop_menu.Add("Open Desktop Folder", "", COMMAND_LAUNCH_DESKTOP);
+    desktop.desktop_menu.Add("New Files Window", "", COMMAND_LAUNCH_FILES_NEW);
+    desktop.desktop_menu.Add("Terminal", "", COMMAND_LAUNCH_TERMINAL);
+    desktop.desktop_menu.Add("Search", "Ctrl+P", COMMAND_LAUNCH_SEARCH);
+    desktop.desktop_menu.Add("Change Wallpaper", "", COMMAND_LAUNCH_SETTINGS);
+    desktop.desktop_menu.Separator();
+    desktop.desktop_menu.Add("Show Frame Rate", "", COMMAND_SHOW_RATE);
+    desktop.desktop_menu.Add("Log Out", "Ctrl+Q", COMMAND_QUIT);
+    desktop.AddDock("Files", ICON_FILES, COMMAND_LAUNCH_FILES);
+    desktop.AddDock("Editor", ICON_EDITOR, COMMAND_LAUNCH_EDITOR);
+    desktop.AddDock("Terminal", ICON_TERMINAL, COMMAND_LAUNCH_TERMINAL);
+    desktop.AddDock("Activity", ICON_ACTIVITY, COMMAND_LAUNCH_ACTIVITY);
+    desktop.AddDock("Paint", ICON_PAINT, COMMAND_LAUNCH_PAINT);
+    desktop.AddDock("Programs", ICON_GAMES, COMMAND_LAUNCH_PROGRAMS);
+    desktop.AddDock("Settings", ICON_SETTINGS, COMMAND_LAUNCH_SETTINGS);
+    desktop.AddDock("About", ICON_ABOUT, COMMAND_LAUNCH_ABOUT);
+
+    LoadSettings(&mut desktop);
+    desktop.locked = !desktop.password.Empty();
+
+    if !desktop.Open() {
+        WriteLine("Graphics are not available.");
+        return 1;
+    }
+
+    launcher.Command(COMMAND_LAUNCH_FILES);
+    desktop.Run();
+    0
+}

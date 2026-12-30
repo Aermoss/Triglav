@@ -14,8 +14,18 @@
  * limitations under the License.
  */
 
-#[include "src/Devices.zir", "src/Trap.zir", "src/Memory.zir", "src/Console.zir", "src/FileSystem.zir", "src/Handles.zir", "src/Paging.zir",
-    "src/Process.zir", "src/Executable.zir", "src/Services.zir" : *]
+use src::Console::*;
+use src::Devices::{CLK_FREQ, ClearInterrupt, GetCycles, SetLEDs, SetTimer};
+use src::Executable::ExecuteFile;
+use src::FileSystem::*;
+use src::Graphics::GraphicsFrame;
+use src::Handles::*;
+use src::Paging::{IsUserRange, IsUserString};
+use src::Process::*;
+use src::Services::*;
+use src::Terminal::*;
+use src::Trap::*;
+use src::Volume::{FILE_BAD_HANDLE, FILE_CRASHED, FILE_KILLED, FILE_OK};
 
 const INTERRUPT_TIMER: u32 = 1;
 const INTERRUPT_UART: u32 = 2;
@@ -79,6 +89,18 @@ enum SystemCall: u32 {
     FutexWake = 41,
     ProcessorCount = 42,
     ConsolePending = 43,
+    GraphicsOpen = 44,
+    GraphicsPresent = 45,
+    GraphicsClose = 46,
+    GraphicsFrame = 47,
+    TerminalOpen = 48,
+    TerminalClose = 49,
+    TerminalSpawn = 50,
+    TerminalRead = 51,
+    TerminalWrite = 52,
+    ConsoleMode = 53,
+    GraphicsScene = 54,
+    GraphicsCopy = 55,
     Unknown = 0xFFFFFFFF
 }
 
@@ -87,16 +109,20 @@ const USER_STRING_LIMIT: u32 = 4096;
 
 static mut next_ticks: [u32; 8];
 
-fn InitializeInterrupts() {
+pub fn InitializeInterrupts() {
     let core = ReadCoreID();
-    InitializeTraps();
-    next_ticks[core as usize] = GetCycles() + TICK_CYCLES;
-    SetTimer(next_ticks[core as usize]);
+
+    unsafe {
+        InitializeTraps();
+        next_ticks[core as usize] = GetCycles() + TICK_CYCLES;
+        SetTimer(next_ticks[core as usize]);
+    }
+
     SetInterruptMask(if core == 0 { INTERRUPT_TIMER | INTERRUPT_UART | INTERRUPT_SOFTWARE } else { INTERRUPT_TIMER | INTERRUPT_SOFTWARE });
     EnableInterrupts();
 }
 
-fn FaultName(cause: TrapCause) -> *i8 {
+fn FaultName(cause: TrapCause) -> *u8 {
     match cause {
         TrapCause::InstructionFault => "instruction fetch fault",
         TrapCause::IllegalInstruction => "illegal instruction",
@@ -107,7 +133,7 @@ fn FaultName(cause: TrapCause) -> *i8 {
     }
 }
 
-fn WriteFault(cause: TrapCause, frame: *Frame) {
+fn WriteFault(cause: TrapCause, frame: &Frame) {
     Write(FaultName(cause));
 
     if cause == TrapCause::IllegalInstruction {
@@ -119,21 +145,21 @@ fn WriteFault(cause: TrapCause, frame: *Frame) {
     }
 
     Write(" (pc ");
-    WriteHexadecimal(frame->epc);
+    WriteHexadecimal(frame.epc);
     WriteLine(").");
 }
 
-fn TerminateProcess(frame: *mut Frame) -> *mut Frame {
+fn TerminateProcess(frame: &mut Frame) -> &mut Frame {
     EndGroup(CurrentProcess(), FILE_CRASHED, 0, false);
     Schedule(frame)
 }
 
-fn InterruptForeground(frame: *mut Frame) -> *mut Frame {
+fn InterruptForeground(frame: &mut Frame) -> &mut Frame {
     let foreground = ForegroundProcesses();
     let mut id: u32 = 1;
 
     while id < MAX_PROCESSES {
-        if (foreground & (1u32 << id)) != 0 && processes[id as usize].state != ProcessState::Free {
+        if unsafe { (foreground & (1u32 << id)) != 0 && processes[id as usize].state != ProcessState::Free } {
             EndGroup(id, FILE_KILLED, 0, false);
         }
 
@@ -143,16 +169,16 @@ fn InterruptForeground(frame: *mut Frame) -> *mut Frame {
     Schedule(frame)
 }
 
-fn RejectCall(frame: *mut Frame) -> *mut Frame {
-    Write(processes[CurrentProcess() as usize].name);
+fn RejectCall(frame: &mut Frame) -> &mut Frame {
+    unsafe { Write(processes[CurrentProcess() as usize].name); }
     Write(" crashed: invalid pointer passed to system call ");
-    WriteInteger(frame->a7);
+    WriteInteger(frame.a7);
     WriteLine(".");
     TerminateProcess(frame)
 }
 
 fn UserRoot() -> u32 {
-    processes[CurrentProcess() as usize].page_table
+    unsafe { processes[CurrentProcess() as usize].page_table }
 }
 
 fn UserBuffer(address: u32, length: u32, write: bool) -> bool {
@@ -175,8 +201,8 @@ fn UserStringOrNull(address: u32) -> bool {
     address == 0 || UserString(address)
 }
 
-fn ValidateCall(call: SystemCall, frame: *Frame) -> bool {
-    let (a0, a1, a2, a3) = (frame->a0, frame->a1, frame->a2, frame->a3);
+fn ValidateCall(call: SystemCall, frame: &Frame) -> bool {
+    let (a0, a1, a2, a3) = (frame.a0, frame.a1, frame.a2, frame.a3);
 
     match call {
         SystemCall::ConsoleRead => a0 == 0 || a1 == 0 || UserBuffer(a0, 1, true),
@@ -195,6 +221,9 @@ fn ValidateCall(call: SystemCall, frame: *Frame) -> bool {
         SystemCall::Rename => UserString(a0) && UserString(a1),
         SystemCall::Execute => UserString(a0) && UserStringOrNull(a1) && UserBufferOrNull(a2, 4, true),
         SystemCall::Spawn => UserString(a0) && UserStringOrNull(a1) && UserWord(a2),
+        SystemCall::TerminalSpawn => UserString(a1) && UserStringOrNull(a2) && UserWord(a3),
+        SystemCall::TerminalRead => UserBuffer(a1, a2, true),
+        SystemCall::TerminalWrite => UserBuffer(a1, a2, false),
         SystemCall::ChangeFolder => UserString(a0),
         SystemCall::ListProcesses => a1 <= MAX_PROCESSES && UserBufferOrNull(a0, a1 * size_of<ProcessRecord>() as u32, true) && UserWord(a2),
         SystemCall::SystemInformation => UserBuffer(a0, size_of<SystemInformation>() as u32, true),
@@ -209,11 +238,11 @@ fn ValidateCall(call: SystemCall, frame: *Frame) -> bool {
 }
 
 @nomangle
-fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
+fn HandleTrap(cause: TrapCause, frame: &mut Frame) -> &mut Frame {
     AcquireKernel();
     let current = CurrentProcess();
 
-    if processes[current as usize].kill_pending {
+    if unsafe { processes[current as usize].kill_pending } {
         ReleaseMember(current);
         return Schedule(frame);
     }
@@ -221,13 +250,19 @@ fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
     match cause {
         TrapCause::Timer => {
             let core = ReadCoreID();
-            next_ticks[core as usize] += TICK_CYCLES;
-            SetTimer(next_ticks[core as usize]);
-            processes[current as usize].ticks += 1;
+            unsafe {
+                next_ticks[core as usize] += TICK_CYCLES;
+                SetTimer(next_ticks[core as usize]);
+                processes[current as usize].ticks += 1;
+            }
 
             if core == 0 {
-                ticks += 1;
+                unsafe { ticks += 1; }
                 WakeSleepingProcesses();
+            }
+
+            if TakeInterruptRequest() {
+                return InterruptForeground(frame);
             }
 
             return Schedule(frame);
@@ -237,13 +272,12 @@ fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
             return Schedule(frame);
         },
         TrapCause::UART => {
-            let character = ReceiveCharacter();
+            KeepInput();
 
-            if character == INTERRUPT_KEY && ForegroundProcesses() != 0 {
+            if TakeInterruptRequest() {
                 return InterruptForeground(frame);
             }
 
-            StoreCharacter(character);
             let woken = WakeWaitingProcesses();
 
             if woken != NO_PROCESS {
@@ -251,19 +285,19 @@ fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
             }
         },
         TrapCause::InstructionFault | TrapCause::IllegalInstruction | TrapCause::Breakpoint | TrapCause::LoadFault | TrapCause::StoreFault => {
-            if (frame->status & STATUS_PREVIOUS_USER) == 0 {
+            if (frame.status & STATUS_PREVIOUS_USER) == 0 {
                 Write("Kernel ");
                 WriteFault(cause, frame);
                 loop {}
             }
 
-            Write(processes[CurrentProcess() as usize].name);
+            unsafe { Write(processes[CurrentProcess() as usize].name); }
             Write(" crashed: ");
             WriteFault(cause, frame);
             return TerminateProcess(frame);
         },
         TrapCause::SystemCall => {
-            let call = frame->a7 as SystemCall;
+            let call = unsafe { frame.a7 as SystemCall };
 
             if !ValidateCall(call, frame) {
                 return RejectCall(frame);
@@ -271,148 +305,177 @@ fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
 
             match call {
                 SystemCall::Exit => {
-                    EndGroup(CurrentProcess(), FILE_OK, frame->a0 as i32, true);
+                    EndGroup(CurrentProcess(), FILE_OK, frame.a0 as i32, true);
                     return Schedule(frame);
                 },
                 SystemCall::Allocate => {
-                    frame->a0 = AllocateUserMemory(CurrentProcess(), frame->a0);
+                    frame.a0 = AllocateUserMemory(CurrentProcess(), frame.a0);
                 },
                 SystemCall::Free => {
-                    FreeUserMemory(CurrentProcess(), frame->a0);
+                    FreeUserMemory(CurrentProcess(), frame.a0);
                 },
                 SystemCall::ConsoleRead => {
-                    if frame->a0 == 0 || frame->a1 == 0 {
-                        frame->a0 = 0;
+                    let console = ConsoleOf(CurrentProcess());
+
+                    if frame.a0 == 0 || frame.a1 == 0 {
+                        frame.a0 = 0;
+                    } else if console != 0 {
+                        if TerminalHasInput(console) {
+                            unsafe { (frame.a0 as *mut u8)[0] = TerminalTakeInput(console); }
+                            frame.a0 = 1;
+                        } else if !TerminalLive(console) {
+                            frame.a0 = 0;
+                        } else {
+                            frame.epc -= 4;
+                            unsafe { processes[CurrentProcess() as usize].state = ProcessState::Waiting; }
+                            return Schedule(frame);
+                        }
                     } else if !HasCharacter() {
-                        frame->epc -= 4;
-                        processes[CurrentProcess() as usize].state = ProcessState::Waiting;
+                        frame.epc -= 4;
+                        unsafe { processes[CurrentProcess() as usize].state = ProcessState::Waiting; }
                         return Schedule(frame);
                     } else {
-                        (frame->a0 as *mut i8)[0] = ReadCharacter();
-                        frame->a0 = 1;
+                        unsafe { (frame.a0 as *mut u8)[0] = ReadCharacter(); }
+                        frame.a0 = 1;
                     }
                 },
                 SystemCall::ConsoleWrite => {
-                    frame->a0 = WriteBuffer(frame->a0 as *i8, frame->a1 as usize) as u32;
+                    let console = ConsoleOf(CurrentProcess());
+
+                    if console == 0 {
+                        unsafe { frame.a0 = WriteBuffer(frame.a0 as *u8, frame.a1 as usize) as u32; }
+                    } else {
+                        let written = unsafe { TerminalPutOutput(console, frame.a0 as *u8, frame.a1) };
+
+                        if written < frame.a1 {
+                            frame.a0 += written;
+                            frame.a1 -= written;
+                            frame.epc -= 4;
+                            unsafe { processes[CurrentProcess() as usize].state = ProcessState::Waiting; }
+                            return Schedule(frame);
+                        }
+
+                        frame.a0 = written;
+                    }
                 },
                 SystemCall::PathKind => {
-                    frame->a0 = GetPathKind(frame->a0 as *i8);
+                    unsafe { frame.a0 = GetPathKind(frame.a0 as *u8); }
                 },
                 SystemCall::CanonicalPath => {
-                    frame->a0 = GetCanonicalPath(frame->a0 as *i8, frame->a1 as *mut i8, frame->a2 as usize);
+                    unsafe { frame.a0 = GetCanonicalPath(frame.a0 as *u8, frame.a1 as *mut u8, frame.a2 as usize); }
                 },
                 SystemCall::ReadFile => {
-                    frame->a0 = ReadWholeFile(frame->a0 as *i8, frame->a1 as *mut u8, frame->a2 as usize, frame->a3 as *mut usize);
+                    unsafe { frame.a0 = ReadWholeFile(frame.a0 as *u8, frame.a1 as *mut u8, frame.a2 as usize, &mut *(frame.a3 as *mut usize)); }
                 },
                 SystemCall::WriteFile => {
-                    frame->a0 = WriteFile(frame->a0 as *i8, frame->a1 as *u8, frame->a2);
+                    unsafe { frame.a0 = WriteFile(frame.a0 as *u8, frame.a1 as *u8, frame.a2); }
                 },
                 SystemCall::RemoveFile => {
-                    frame->a0 = RemoveFile(frame->a0 as *i8);
+                    unsafe { frame.a0 = RemoveFile(frame.a0 as *u8); }
                 },
                 SystemCall::Sleep => {
-                    let milliseconds = frame->a0;
-                    let process = &mut processes[CurrentProcess() as usize];
-                    process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK;
+                    let milliseconds = frame.a0;
+                    let process = unsafe { &mut processes[CurrentProcess() as usize] };
+                    unsafe { process.wake_tick = ticks + (milliseconds + MILLISECONDS_PER_TICK - 1) / MILLISECONDS_PER_TICK; }
                     process.state = ProcessState::Sleeping;
                     return Schedule(frame);
                 },
                 SystemCall::CommandLine => {
-                    frame->a0 = GetCommandLine(frame->a0 as *mut i8, frame->a1 as usize) as u32;
+                    unsafe { frame.a0 = GetCommandLine(frame.a0 as *mut u8, frame.a1 as usize) as u32; }
                 },
                 SystemCall::Open => {
-                    frame->a0 = OpenFile(frame->a0 as *i8, frame->a1, frame->a2 as *mut u32);
+                    unsafe { frame.a0 = OpenFile(frame.a0 as *u8, frame.a1, &mut *(frame.a2 as *mut u32)); }
                 },
                 SystemCall::Close => {
-                    frame->a0 = CloseFile(frame->a0);
+                    frame.a0 = CloseFile(frame.a0);
                 },
                 SystemCall::Read => {
-                    frame->a0 = ReadHandle(frame->a0, frame->a1 as *mut u8, frame->a2, frame->a3 as *mut u32);
+                    unsafe { frame.a0 = ReadHandle(frame.a0, frame.a1 as *mut u8, frame.a2, &mut *(frame.a3 as *mut u32)); }
                 },
                 SystemCall::Write => {
-                    frame->a0 = WriteHandle(frame->a0, frame->a1 as *u8, frame->a2);
+                    unsafe { frame.a0 = WriteHandle(frame.a0, frame.a1 as *u8, frame.a2); }
                 },
                 SystemCall::Seek => {
-                    frame->a0 = SeekHandle(frame->a0, frame->a1 as i32, frame->a2, frame->a3 as *mut u32);
+                    unsafe { frame.a0 = SeekHandle(frame.a0, frame.a1 as i32, frame.a2, &mut *(frame.a3 as *mut u32)); }
                 },
                 SystemCall::Size => {
-                    frame->a0 = GetFileSize(frame->a0, frame->a1 as *mut u32);
+                    unsafe { frame.a0 = GetFileSize(frame.a0, &mut *(frame.a1 as *mut u32)); }
                 },
                 SystemCall::ListFolder => {
-                    frame->a0 = ListFolder(frame->a0 as *i8, frame->a1 as *mut u8, frame->a2, frame->a3 as *mut u32);
+                    unsafe { frame.a0 = ListFolder(frame.a0 as *u8, frame.a1 as *mut u8, frame.a2, &mut *(frame.a3 as *mut u32)); }
                 },
                 SystemCall::CreateFolder => {
-                    frame->a0 = CreateFolder(frame->a0 as *i8);
+                    unsafe { frame.a0 = CreateFolder(frame.a0 as *u8); }
                 },
                 SystemCall::RemoveFolder => {
-                    frame->a0 = RemoveFolder(frame->a0 as *i8);
+                    unsafe { frame.a0 = RemoveFolder(frame.a0 as *u8); }
                 },
                 SystemCall::ChangeFolder => {
-                    frame->a0 = ChangeFolder(frame->a0 as *i8);
+                    unsafe { frame.a0 = ChangeFolder(frame.a0 as *u8); }
                 },
                 SystemCall::Rename => {
-                    frame->a0 = RenamePath(frame->a0 as *i8, frame->a1 as *i8);
+                    unsafe { frame.a0 = RenamePath(frame.a0 as *u8, frame.a1 as *u8); }
                 },
                 SystemCall::Move => {
-                    frame->a0 = MovePath(frame->a0 as *i8, frame->a1 as *i8);
+                    unsafe { frame.a0 = MovePath(frame.a0 as *u8, frame.a1 as *u8); }
                 },
                 SystemCall::Copy => {
-                    frame->a0 = CopyFile(frame->a0 as *i8, frame->a1 as *i8);
+                    unsafe { frame.a0 = CopyFile(frame.a0 as *u8, frame.a1 as *u8); }
                 },
                 SystemCall::Execute => {
                     let mut child = NO_PROCESS;
-                    frame->a0 = ExecuteFile(frame->a0 as *i8, frame->a1 as *i8, &mut child);
+                    unsafe { frame.a0 = ExecuteFile(frame.a0 as *u8, frame.a1 as *u8, &mut child); }
 
-                    if frame->a0 == FILE_OK {
-                        let process = &mut processes[CurrentProcess() as usize];
+                    if frame.a0 == FILE_OK {
+                        let process = unsafe { &mut processes[CurrentProcess() as usize] };
                         process.child = child;
-                        process.child_status = frame->a2 as *mut i32;
+                        unsafe { process.child_status = frame.a2 as *mut i32; }
                         process.state = ProcessState::Joining;
                         return Schedule(frame);
                     }
                 },
                 SystemCall::Spawn => {
-                    frame->a0 = SpawnFile(frame->a0 as *i8, frame->a1 as *i8, frame->a2 as *mut u32);
+                    unsafe { frame.a0 = SpawnFile(frame.a0 as *u8, frame.a1 as *u8, &mut *(frame.a2 as *mut u32)); }
                 },
                 SystemCall::Kill => {
-                    frame->a0 = KillProcess(frame->a0);
+                    frame.a0 = KillProcess(frame.a0);
                 },
                 SystemCall::ListProcesses => {
-                    frame->a0 = ListProcesses(frame->a0 as *mut ProcessRecord, frame->a1, frame->a2 as *mut u32);
+                    unsafe { frame.a0 = ListProcesses(frame.a0 as *mut ProcessRecord, frame.a1, &mut *(frame.a2 as *mut u32)); }
                 },
                 SystemCall::SystemInformation => {
-                    frame->a0 = GetSystemInformation(frame->a0 as *mut SystemInformation);
+                    unsafe { frame.a0 = GetSystemInformation(&mut *(frame.a0 as *mut SystemInformation)); }
                 },
                 SystemCall::DiskStatistics => {
-                    frame->a0 = GetDiskStatistics(frame->a0 as *mut DiskStatistics);
+                    unsafe { frame.a0 = GetDiskStatistics(&mut *(frame.a0 as *mut DiskStatistics)); }
                 },
                 SystemCall::HeapStatistics => {
-                    frame->a0 = GetHeapStatisticsInto(frame->a0 as *mut HeapStatistics);
+                    unsafe { frame.a0 = GetHeapStatisticsInto(&mut *(frame.a0 as *mut HeapStatistics)); }
                 },
                 SystemCall::DebugPeek => {
-                    frame->a0 = DebugPeek(frame->a0, frame->a1 as *mut u32);
+                    unsafe { frame.a0 = DebugPeek(frame.a0, &mut *(frame.a1 as *mut u32)); }
                 },
                 SystemCall::DebugPoke => {
-                    frame->a0 = DebugPoke(frame->a0, frame->a1);
+                    frame.a0 = DebugPoke(frame.a0, frame.a1);
                 },
                 SystemCall::DebugRead => {
-                    frame->a0 = DebugRead(frame->a0, frame->a1 as *mut u8, frame->a2);
+                    unsafe { frame.a0 = DebugRead(frame.a0, frame.a1 as *mut u8, frame.a2); }
                 },
                 SystemCall::SetAnimation => {
-                    frame->a0 = SetAnimationMode(frame->a0, frame->a1);
+                    frame.a0 = SetAnimationMode(frame.a0, frame.a1);
                 },
                 SystemCall::SetLEDs => {
-                    SetLEDs(frame->a0 as i8);
-                    frame->a0 = FILE_OK;
+                    SetLEDs(frame.a0 as u8);
+                    frame.a0 = FILE_OK;
                 },
                 SystemCall::ThreadCreate => {
-                    frame->a0 = CreateThread(frame->a0, frame->a1, frame->a2);
+                    frame.a0 = CreateThread(frame.a0, frame.a1, frame.a2);
                 },
                 SystemCall::ThreadExit => {
                     if IsThread(CurrentProcess()) {
                         ReleaseMember(CurrentProcess());
                     } else {
-                        EndGroup(CurrentProcess(), FILE_OK, frame->a0 as i32, true);
+                        EndGroup(CurrentProcess(), FILE_OK, frame.a0 as i32, true);
                     }
 
                     return Schedule(frame);
@@ -421,21 +484,61 @@ fn HandleTrap(cause: TrapCause, frame: *mut Frame) -> *mut Frame {
                     return Schedule(frame);
                 },
                 SystemCall::FutexWait => {
-                    if WaitOnAddress(frame, frame->a0, frame->a1, frame->a2) {
+                    if WaitOnAddress(frame, frame.a0, frame.a1, frame.a2) {
                         return Schedule(frame);
                     }
                 },
                 SystemCall::FutexWake => {
-                    frame->a0 = WakeAddress(frame->a0, frame->a1);
+                    frame.a0 = WakeAddress(frame.a0, frame.a1);
                 },
                 SystemCall::ProcessorCount => {
-                    frame->a0 = OnlineCores();
+                    frame.a0 = OnlineCores();
                 },
                 SystemCall::ConsolePending => {
-                    frame->a0 = HasCharacter() as u32;
+                    let console = ConsoleOf(CurrentProcess());
+                    frame.a0 = if console == 0 { HasCharacter() as u32 } else { TerminalHasInput(console) as u32 };
+                },
+                SystemCall::GraphicsOpen => {
+                    frame.a0 = OpenGraphics(CurrentProcess(), frame.a0);
+                },
+                SystemCall::GraphicsPresent => {
+                    frame.a0 = PresentGraphics(CurrentProcess());
+                },
+                SystemCall::GraphicsClose => {
+                    frame.a0 = CloseGraphics(CurrentProcess()) as u32;
+                },
+                SystemCall::GraphicsFrame => {
+                    frame.a0 = GraphicsFrame();
+                },
+                SystemCall::GraphicsScene => {
+                    frame.a0 = SceneGraphics(CurrentProcess());
+                },
+                SystemCall::GraphicsCopy => {
+                    frame.a0 = CopyGraphics(CurrentProcess(), frame.a0, frame.a1, frame.a2);
+                },
+                SystemCall::ConsoleMode => {
+                    unsafe { processes[GroupOf(CurrentProcess()) as usize].raw_input = (frame.a0 & 1) != 0; }
+                    frame.a0 = FILE_OK;
+                },
+                SystemCall::TerminalOpen => {
+                    frame.a0 = OpenTerminal(CurrentProcess());
+                },
+                SystemCall::TerminalClose => {
+                    frame.a0 = if TerminalOwned(frame.a0, CurrentProcess()) { CloseTerminal(frame.a0); FILE_OK } else { FILE_BAD_HANDLE };
+                },
+                SystemCall::TerminalSpawn => {
+                    frame.a0 = if TerminalOwned(frame.a0, CurrentProcess()) {
+                        unsafe { TerminalSpawn(CurrentProcess(), frame.a0, frame.a1 as *u8, frame.a2 as *u8, &mut *(frame.a3 as *mut u32)) }
+                    } else { FILE_BAD_HANDLE };
+                },
+                SystemCall::TerminalRead => {
+                    frame.a0 = if TerminalOwned(frame.a0, CurrentProcess()) { unsafe { TerminalRead(frame.a0, frame.a1 as *mut u8, frame.a2) } } else { TERMINAL_ENDED };
+                },
+                SystemCall::TerminalWrite => {
+                    frame.a0 = if TerminalOwned(frame.a0, CurrentProcess()) { unsafe { TerminalWrite(frame.a0, frame.a1 as *u8, frame.a2) } } else { 0 };
                 },
                 _ => {
-                    frame->a0 = 0xFFFFFFFF;
+                    frame.a0 = 0xFFFFFFFF;
                 }
             }
         },

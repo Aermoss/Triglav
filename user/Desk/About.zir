@@ -1,0 +1,72 @@
+/*
+ * Copyright 2022-2026 Yusuf Rençber
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+use std::str::FromC;
+use std::thrd::Thread;
+use Common::Draw::{Hex, Surface, TextWidth};
+use Common::GUI::{App, ICON_ABOUT, SCREEN_HEIGHT, SCREEN_WIDTH};
+use Common::System::GetSystemInformation;
+use Common::Widgets::{TEXT, TEXT_DIM};
+use Desk::Shared::{FormatDuration, FormatSize, GetHeapStatistics};
+
+const ABOUT_REFRESH_MS: u32 = 1000;
+const ABOUT_LABEL_X: i32 = 120;
+const ABOUT_VALUE_X: i32 = 196;
+
+pub class AboutApp: App {
+    last: u32 = 0;
+
+    AboutApp(&mut this): App("About", ICON_ABOUT) {}
+
+    pub override fn Tick(&mut this, now: u32) {
+        if now - this.last >= ABOUT_REFRESH_MS {
+            this.last = now;
+            this.Invalidate();
+        }
+    }
+
+    fn Row(&mut this, surface: &mut Surface, y: i32, label: &str, value: &String) {
+        let width = TextWidth(label);
+        unsafe {
+            surface.Text(ABOUT_VALUE_X - 10 - width, y, label, TEXT_DIM);
+            surface.Text(ABOUT_VALUE_X, y, &value, TEXT);
+        }
+    }
+
+    pub override fn Paint(&mut this, surface: &mut Surface) {
+        surface.Gradient(0, 0, surface.width, surface.height, 0xF2F2F4, 0xE4E4E8);
+        surface.Disc(58, 70, 40, Hex(0xFFFFFF));
+        surface.Disc(58, 70, 36, Hex(0xFF7A3D));
+        surface.Disc(58, 70, 26, Hex(0xFFA43D));
+        surface.Disc(58, 70, 16, Hex(0xFFD54D));
+        unsafe {
+            surface.LargeText(ABOUT_LABEL_X, 10, "Svarog", TEXT);
+            surface.Text(ABOUT_LABEL_X, 38, "Triglav desktop", TEXT_DIM);
+        }
+        let info = GetSystemInformation();
+        let heap = GetHeapStatistics();
+        let cores = Thread::HardwareConcurrency();
+        let processor = "Svarog, " + cores.ToString() + (if cores == 1 { " core at " } else { " cores at " }) + String::FromInteger(info.clock_frequency / 1000000) + " MHz";
+        this.Row(surface, 64, "Processor", &processor);
+        this.Row(surface, 82, "Memory", FormatSize(heap.used + heap.free) + " heap, " + FormatSize(heap.free) + " free");
+        let card = if (info.flags & 1) != 0 { String::FromInteger(info.sd_sectors / 2048) + " MB " + unsafe { FromC(&info.file_system[0] as *i8) }.ToString() } else { "none".ToString() };
+        this.Row(surface, 100, "SD card", &card);
+        this.Row(surface, 118, "Display", String::FromInteger(SCREEN_WIDTH as u32) + " x " + String::FromInteger(SCREEN_HEIGHT as u32) + ", 16-bit color");
+        this.Row(surface, 136, "Uptime", FormatDuration(this.GetDesktop().Now()));
+        let note = "Svarog CPU, Triglav kernel and Zircon compiler";
+        unsafe { surface.Text((surface.width - TextWidth(note)) / 2, surface.height - 26, note, TEXT_DIM); }
+    }
+}

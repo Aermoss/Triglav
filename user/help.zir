@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-#[include "std/io", "std/str", "std/vec" : *]
+use std::io::WriteLine;
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     WriteLine("help                     show the commands");
+    WriteLine("desk                     start the desktop, Ctrl+Q logs out");
     WriteLine("echo <text>              print the text");
     WriteLine("uptime                   show the time since boot");
     WriteLine("clear                    clear the screen");
@@ -32,6 +33,8 @@ fn Main(args: &mut Vector<String>) -> i32 {
     WriteLine("counter                  count on the LEDs, an example to run in the background");
     WriteLine("ls [path]                show a folder, quote paths with spaces");
     WriteLine("cat <file>               print a file");
+    WriteLine("grep <text> <file>       show lines containing the text");
+    WriteLine("wc <file>                count newlines, words and bytes");
     WriteLine("write <file> <text>      write the text into a file");
     WriteLine("edit [file]              edit a text file, ^O saves and ^X exits");
     WriteLine("mkdir <path>             make a folder");

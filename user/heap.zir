@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-#[include "Common/System.zir", "Common/Format.zir" : *]
+use std::io::WriteLine;
+use Common::Format::Range;
+use Common::System::GetSystemInformation;
 
 const SYSTEM_HEAP_STATISTICS: u32 = 31;
 
@@ -25,16 +27,18 @@ struct HeapStatistics {
 }
 
 fn GetHeapStatistics() -> HeapStatistics {
-    let mut statistics: HeapStatistics;
+    let mut statistics: HeapStatistics = undefined;
 
-    volatile asm : a7(SYSTEM_HEAP_STATISTICS), a0(&mut statistics as *mut HeapStatistics) -> {
-        ecall
-    } : memory;
+    unsafe {
+        volatile asm : a7(SYSTEM_HEAP_STATISTICS), a0(&mut statistics as *mut HeapStatistics) -> {
+            ecall
+        } : memory;
+    }
 
     statistics
 }
 
-fn Main(args: &mut Vector<String>) -> i32 {
+fn Main(args: Vector<String>) -> i32 {
     let info = GetSystemInformation();
     WriteLine(Range("Heap:    ", info.heap_start, info.heap_end));
 
